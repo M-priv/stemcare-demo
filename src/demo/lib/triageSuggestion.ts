@@ -8,6 +8,7 @@
  */
 
 import type { DifferentialHypothesis } from '../types';
+import { hasUnnegatedMatch } from './clinicalTextParser';
 
 export type ActionPathway =
   | 'same_day_gp'
@@ -48,28 +49,42 @@ export function suggestTriage(
   }
 
   const action = hypothesis.recommendedAction.toLowerCase();
+  // Strip conditional safety-netting tails when evaluating immediate urgency so
+  // "Routine review; safety-net for urgent symptoms if they develop" stays routine.
+  const primaryAction = action
+    .replace(
+      /\b(?:safety[- ]?net(?:ting)?(?:\s*[:\-]\s*|\s+(?:for|to|with|regarding)\b)[^.;]*|(?:advise|seek|return|attend|call)\s+(?:urgent|emergency|a&e|999)\b[^.;]*\bif\b[^.;]*)/gi,
+      ' ',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
   const bucket = hypothesis.confidenceBucket;
   const grounding = `${hypothesis.condition}, ${bucket} plausibility`;
 
-  if (/\b(emergency|999|a&e|immediate (?:escalation|transfer))\b/.test(action)) {
+  if (hasUnnegatedMatch(primaryAction, /\b(emergency|999|a&e|immediate (?:escalation|transfer))\b/)) {
     return {
       pathway: 'emergency_transfer',
       reason: `${grounding}; the recommended action calls for escalation.`,
     };
   }
-  if (/\b(same.?day|urgent|prompt|priority|expedite)\b/.test(action)) {
+  if (hasUnnegatedMatch(primaryAction, /\b(same.?day|urgent|prompt|priority|expedite)\b/)) {
     return {
       pathway: 'same_day_gp',
       reason: `${grounding}; the recommended action flags urgency.`,
     };
   }
-  if (/\b(referral|refer|specialist|secondary care)\b/.test(action)) {
+  if (hasUnnegatedMatch(action, /\b(referral|refer|specialist|secondary care)\b/)) {
     return {
       pathway: 'specialist_referral',
       reason: `${grounding}; specialist input is recommended.`,
     };
   }
-  if (/\b(self.?care|safety.?net|advice only|no treatment)\b/.test(action)) {
+  const hasExplicitRoutinePlan = hasUnnegatedMatch(
+    primaryAction,
+    /\broutine\s+(?:gp|review|appointment|consultation|follow[- ]?up)\b/,
+  );
+  if (!hasExplicitRoutinePlan && hasUnnegatedMatch(action, /\b(self.?care|safety.?net|advice only|no treatment)\b/)) {
     return {
       pathway: 'self_care_safety_net',
       reason: `${grounding}; advised management with safety-netting fits.`,

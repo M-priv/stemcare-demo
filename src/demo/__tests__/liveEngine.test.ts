@@ -299,3 +299,200 @@ describe('liveEngine — rate limiting', () => {
     expect(result.body.fallback).toBe(true);
   });
 });
+
+describe('liveEngine — patient_guidance', () => {
+  it('parses fenced JSON care-plan guidance when guardrails pass', async () => {
+    const payload = JSON.stringify({
+      headline: 'Your clinician has approved a Same-Day Urgent GP Review.',
+      nextStep: 'The practice team will examine your headache and visual changes today.',
+      howToPrepare: ['Rest in a quiet dim room and sip water regularly.'],
+      whatToBring: ['Bring your Microgynon 30 pack for contraception review.'],
+      safetyNetting: ['Seek urgent care if sudden weakness, slurred speech, or neck stiffness begins.'],
+    });
+    mockGemini(geminiText('```json\n' + payload + '\n```'));
+
+    const result = await handleDemoApiRequest(
+      {
+        role: 'patient_guidance',
+        pathway: 'same_day_gp',
+        pathwayTitle: 'Same-Day Urgent GP Review',
+        conditionLabel: 'Migraine with typical aura',
+        reportMarkdown: '## Chief Complaint\nSevere headache with visual zigzags.',
+      },
+      baseOpts,
+    );
+
+    expect(result.status).toBe(200);
+    const guidance = result.body.guidance as Record<string, unknown>;
+    expect(guidance.headline).toContain('Same-Day Urgent GP Review');
+    expect(Array.isArray(guidance.howToPrepare)).toBe(true);
+    expect(Array.isArray(guidance.whatToBring)).toBe(true);
+  });
+
+  it('falls back when model output triggers assistive-only guardrails', async () => {
+    const unsafePayload = JSON.stringify({
+      headline: 'You have an acute infection.',
+      nextStep: 'Start amoxicillin 500 mg three times a day immediately.',
+      howToPrepare: ['Rest at home.'],
+      whatToBring: ['Current medicines list.'],
+      safetyNetting: ['Seek review if worse.'],
+    });
+    mockGemini(geminiText(unsafePayload));
+
+    const result = await handleDemoApiRequest(
+      {
+        role: 'patient_guidance',
+        pathway: 'routine_gp',
+        reportMarkdown: '## Chief Complaint\nSore throat and cough.',
+      },
+      baseOpts,
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body.fallback).toBe(true);
+  });
+
+  it('rejects invalid pathway payloads with status 400 fallback', async () => {
+    const result = await handleDemoApiRequest(
+      {
+        role: 'patient_guidance',
+        pathway: 'unsupported_pathway',
+        reportMarkdown: '## Chief Complaint\nHeadache',
+      },
+      baseOpts,
+    );
+    expect(result.status).toBe(400);
+    expect(result.body.fallback).toBe(true);
+  });
+});
+
+describe('liveEngine — structured JSON mode, guardrail escalation preservation & review quota isolation', () => {
+  it('requests application/json MIME type and uses urgency_tier + recommended_action cleanly for differentials', async () => {
+    const payload = JSON.stringify({
+      hypotheses: [
+        {
+          label: 'Acute Gastroenteritis',
+          rationale: 'Acute onset vomiting and loose stools after street food.',
+          recommended_action: 'Arrange clinician review and assess oral hydration tolerance.',
+          urgency_tier: 'same_day_gp',
+          confidence_bucket: 'high',
+          supporting_evidence_refs: ['Vomiting and diarrhoea [[4]]'],
+        },
+      ],
+    });
+    mockGemini(geminiText(payload));
+
+    const result = await handleDemoApiRequest(
+      {
+        role: 'differentials',
+        reportMarkdown: '## Chief Complaint\nVomiting and watery diarrhoea for 24 hours',
+      },
+      baseOpts,
+    );
+
+    expect(result.status).toBe(200);
+    expect(fetchCalls).toHaveLength(1);
+    const requestBody = JSON.parse(String(fetchCalls[0].init.body));
+    expect(requestBody.generationConfig?.responseMimeType).toBe('application/json');
+
+    const hypotheses = result.body.hypotheses as Array<{ condition: string; recommendedAction: string }>;
+    expect(hypotheses).toHaveLength(1);
+    expect(hypotheses[0].condition).toBe('Acute Gastroenteritis');
+    expect(hypotheses[0].recommendedAction).toContain('Same-day GP review advised:');
+    expect(hypotheses[0].recommendedAction).toContain('Arrange clinician review and assess oral hydration tolerance.');
+  });
+
+  it('preserves escalated guardrail cards with assistive-only escalation wording instead of dropping them', async () => {
+    const payload = JSON.stringify({
+      hypotheses: [
+        {
+          label: 'Serotonin Syndrome',
+          rationale: 'Patient on SSRI and tramadol with agitation, potentially a medical emergency.',
+          recommended_action: 'Urgent clinician assessment needed.',
+          urgency_tier: 'emergency_transfer',
+          confidence_bucket: 'high',
+          supporting_evidence_refs: ['Clonus and tremor [[4]]'],
+        },
+      ],
+    });
+    mockGemini(geminiText(payload));
+
+    const result = await handleDemoApiRequest(
+      {
+        role: 'differentials',
+        reportMarkdown: '## Chief Complaint\nAgitation and tremor after starting tramadol on fluoxetine',
+      },
+      baseOpts,
+    );
+
+    expect(result.status).toBe(200);
+    const hypotheses = result.body.hypotheses as Array<{ condition: string; recommendedAction: string }>;
+    expect(hypotheses).toHaveLength(1);
+    expect(hypotheses[0].condition).toBe('Serotonin Syndrome');
+    expect(hypotheses[0].recommendedAction).toContain('Assistive-only guardrail escalated');
+  });
+
+  it('keeps differentials and patient_guidance available even after interviewer exhausts the 20/min chat bucket', async () => {
+    const isolatedIp = `isolated-ip-${Math.random()}`;
+    mockGemini(geminiText(VALID_QUESTION));
+
+    // Exhaust the 20/min chat bucket on interviewer turns
+    for (let i = 0; i < 20; i++) {
+      const chatRes = await handleDemoApiRequest(
+        { role: 'interviewer', history: [{ role: 'user', content: 'cough' }], complaint: 'cough' },
+        { ...baseOpts, ip: isolatedIp },
+      );
+      expect(chatRes.status).toBe(200);
+    }
+
+    const throttledChat = await handleDemoApiRequest(
+      { role: 'interviewer', history: [{ role: 'user', content: 'cough' }], complaint: 'cough' },
+      { ...baseOpts, ip: isolatedIp },
+    );
+    expect(throttledChat.status).toBe(429);
+
+    // Differentials must still succeed on the separate review bucket
+    mockGemini(
+      geminiText(
+        JSON.stringify({
+          hypotheses: [
+            {
+              label: 'Post-Viral Cough',
+              rationale: 'Dry cough without systemic red flags.',
+              recommended_action: 'Routine GP review.',
+              urgency_tier: 'routine_gp',
+              confidence_bucket: 'medium',
+              supporting_evidence_refs: ['Dry cough'],
+            },
+          ],
+        }),
+      ),
+    );
+    const diffRes = await handleDemoApiRequest(
+      { role: 'differentials', reportMarkdown: '## Chief Complaint\nDry cough for 5 days' },
+      { ...baseOpts, ip: isolatedIp },
+    );
+    expect(diffRes.status).toBe(200);
+
+    // Patient guidance must also succeed on the separate review bucket
+    mockGemini(
+      geminiText(
+        JSON.stringify({
+          nextStep: 'Routine GP review recommended to discuss persistent cough.',
+          howToPrepare: ['Note cough triggers and duration.'],
+          whatToBring: ['List of regular medicines.'],
+          safetyNetting: ['Seek urgent medical care if breathing becomes difficult.'],
+        }),
+      ),
+    );
+    const guideRes = await handleDemoApiRequest(
+      {
+        role: 'patient_guidance',
+        pathway: 'routine_gp',
+        reportMarkdown: '## Chief Complaint\nDry cough for 5 days',
+      },
+      { ...baseOpts, ip: isolatedIp },
+    );
+    expect(guideRes.status).toBe(200);
+  });
+});

@@ -93,6 +93,9 @@ function evaluateAssistiveOnlyGuardrails(text) {
     triggeredRules: []
   };
 }
+function buildAssistiveOnlyEscalationNote(reason) {
+  return `Assistive-only guardrail escalated this AI output. Reason: ${reason} Clinician-led assessment is required.`;
+}
 function buildAssistiveOnlyAbstainNote(reason) {
   return `Assistive-only guardrail abstained from returning AI guidance. Reason: ${reason} Please proceed with manual clinician review.`;
 }
@@ -169,7 +172,9 @@ interview.
    Pertinent Negatives only.
 7. ASSISTIVE ONLY \u2014 Document findings only. Never assert a diagnosis, never
    add assessment conclusions, and never include management or prescribing
-   directives.
+   directives. Record historical patient-reported medication changes factually
+   in third-person past tense (e.g., "Patient stopped taking..." or "Took
+   ibuprofen 400mg..."), never imperative commands like "Start 500mg".
 8. BREVITY \u2014 Every line earns its place: no filler, no pleasantries.
 9. CITATIONS \u2014 The transcript lines in <interview_transcript> are numbered
    ([1], [2], \u2026). After each documented finding, append the marker [[n]]
@@ -330,9 +335,9 @@ var HYPOTHESIS_SYSTEM_PROMPT = `You are a clinical decision support assistant. Y
 
 IMPORTANT RULES:
 1. Generate exactly 1-3 hypotheses, ordered by probability (highest first)
-2. Each hypothesis must be grounded in evidence from the report
-3. Never present as a definitive diagnosis - these are HYPOTHESES for clinical consideration
-4. Include supporting evidence references from the report sections
+2. Ground every hypothesis ONLY in affirmative documented findings; treat "Pertinent Negatives" and "Denies ..." entries as evidence AGAINST conditions requiring those features
+3. Never present as a definitive diagnosis or issue direct patient/prescribing orders \u2014 frame actions strictly as assistive considerations for the reviewing clinician
+4. Include supporting evidence references from positive report sections
 5. Assign confidence buckets: high (>70% probability), medium (30-70%), low (<30%)
 
 OUTPUT FORMAT (JSON):
@@ -340,7 +345,9 @@ OUTPUT FORMAT (JSON):
   "hypotheses": [
     {
       "label": "Short diagnosis name",
-      "rationale": "1-3 sentences explaining why this hypothesis fits, grounded in the report",
+      "rationale": "1-3 sentences explaining why this hypothesis fits based on positive findings and pertinent negatives",
+      "recommended_action": "Assistive next step for the reviewing clinician (e.g. exam, tests, review urgency)",
+      "urgency_tier": "emergency_transfer|same_day_gp|routine_gp|specialist_referral|self_care_safety_net",
       "supporting_evidence_refs": ["Chief Complaint", "HPI: duration", "PMH: relevant condition"],
       "confidence_bucket": "high|medium|low"
     }
@@ -354,6 +361,401 @@ ${reportMarkdown}
 ---
 
 Generate up to 3 differential hypotheses with supporting rationale. Return ONLY valid JSON.`;
+}
+function createClinicalReasonerRules() {
+  return [
+    {
+      id: "serotonin_toxicity",
+      score: (complaint, other) => {
+        const combined = `${complaint} ${other}`;
+        let pts = 0;
+        if (/\b(?:serotonin(?:\s+(?:toxicity|syndrome))?|hunter\s+criteria)\b/i.test(combined)) pts += 8;
+        const hasAgent = /\b(?:sertraline|\bssri\b|tramadol|dextromethorphan|fluoxetine|citalopram|antidepressant)\b/i.test(combined);
+        const hasSigns = /\b(?:twitch(?:ing)?|jerking|clonus|rigidity|tremor|agitat(?:ed|ion)|sweat(?:ing)?|diaphoresis|racing\s+heart|tachycardia|dilated\s+pupils)\b/i.test(combined);
+        if (hasAgent && hasSigns) {
+          pts += /\b(?:twitch(?:ing)?|jerking|clonus|rigidity|tremor|agitat(?:ed|ion)|racing\s+heart)\b/i.test(complaint) ? 9 : 7;
+        }
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_serotonin_toxicity",
+          condition: "Suspected Serotonin Toxicity / Medication Interaction (Clinician Urgent Review)",
+          probability: 0.85,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/sertraline|ssri|tramadol|dextromethorphan|antidepressant/i, "Concurrent serotonergic medication exposure reported"),
+            quote(/twitch|jerking|clonus|rigidity|tremor|sweat|racing/i, "Neuromuscular hyperactivity and autonomic features documented")
+          ],
+          recommendedAction: "URGENT SAME-DAY CLINICIAN ASSESSMENT: Evaluate Hunter Serotonin Toxicity criteria, withhold precipitating serotonergic agents pending clinician direction, and assess urgency.",
+          guidelineRef: "BNF Drug Interaction Guidance & Hunter Serotonin Toxicity Criteria"
+        },
+        {
+          id: "hyp_anticholinergic_custom",
+          condition: "Anticholinergic or Sympathomimetic Drug Reaction",
+          probability: 0.1,
+          confidenceBucket: "low",
+          keyFindings: ["Tachycardia and agitation warrant broad toxidrome reconciliation alongside diaphoresis check"],
+          recommendedAction: "Reconcile all prescribed and OTC agents and review autonomic observations.",
+          guidelineRef: "Toxbase Clinical Guidance"
+        },
+        {
+          id: "hyp_anxiety_autonomic_custom",
+          condition: "Acute Anxiety / Autonomic Panic Response",
+          probability: 0.05,
+          confidenceBucket: "low",
+          keyFindings: ["Anxiety symptoms present; objective fever or neuromuscular clonus makes primary anxiety unlikely"],
+          recommendedAction: "Exclude organic drug toxicity and pyrexia before attributing symptoms to anxiety.",
+          guidelineRef: "NICE CG113"
+        }
+      ]
+    },
+    {
+      id: "malaria_travel",
+      score: (complaint, other) => {
+        const combined = `${complaint} ${other}`;
+        let pts = 0;
+        if (/\b(?:malaria|plasmodium|malarone|atovaquone|tea[- ]colou?red\s+urine|hemoglobinuria)\b/i.test(combined)) pts += 8;
+        const hasTravel = /\b(?:travel|traveled|travelled|abroad|safari|tanzania|sub[- ]saharan|east\s+africa|endemic|mosquito)\b/i.test(combined);
+        const hasFever = /\b(?:fever|fevers|febrile|pyrexia|chills|rigors|shivering|drenching\s+sweats)\b/i.test(combined);
+        if (hasTravel && hasFever) {
+          pts += /\b(?:fever|chills|rigors|shivering|tanzania|safari)\b/i.test(complaint) ? 9 : 7;
+        }
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_malaria_custom",
+          condition: "Plasmodium Malaria / Post-Travel Febrile Illness",
+          probability: 0.84,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/travel|safari|tanzania|africa|mosquito|malarone/i, "Recent travel or exposure history in malaria-endemic setting"),
+            quote(/fever|chills|rigor|shiver|sweat|urine/i, "Cyclical febrile paroxysms with rigors and sweats")
+          ],
+          recommendedAction: "URGENT SAME-DAY CLINICIAN ASSESSMENT: Arrange thick and thin blood films, rapid diagnostic malaria antigen test (RDT), FBC, and liver/renal profile without delay.",
+          guidelineRef: "UKHSA Malaria Treatment Guidelines"
+        },
+        {
+          id: "hyp_enteric_fever_custom",
+          condition: "Enteric Fever / Travel-Associated Bacterial Infection",
+          probability: 0.11,
+          confidenceBucket: "low",
+          keyFindings: ["Post-travel fever differential requiring concurrent blood cultures and stool testing"],
+          recommendedAction: "Consider blood cultures alongside urgent malaria screening.",
+          guidelineRef: "UKHSA Enteric Fever Guidelines"
+        },
+        {
+          id: "hyp_viral_arboviral_custom",
+          condition: "Arboviral / Dengue Fever Differential",
+          probability: 0.05,
+          confidenceBucket: "low",
+          keyFindings: ["Mosquito exposure compatible; evaluate incubation timeline, rash, and platelet count"],
+          recommendedAction: "Secondary serology if malaria screening is negative.",
+          guidelineRef: "WHO Arboviral Guidelines"
+        }
+      ]
+    },
+    {
+      id: "lumbar_radiculopathy",
+      score: (complaint, other) => {
+        const primary = /\b(?:sciatica|radiculopathy|lumbar|lumbosacral|disc\s+herniation|slipped\s+disc|cauda\s+equina|lower\s+back|low\s+back|back\s+pain|backache|spine|spinal)\b/i;
+        const secondary = /\b(?:leg\s+pain|shooting\s+(?:pain|down)|radiat(?:ing|es)|numbness|tingling|pins\s+and\s+needles)\b/i;
+        let pts = 0;
+        if (primary.test(complaint)) pts += 4;
+        else if (primary.test(other)) pts += 2;
+        if (pts > 0 && secondary.test(`${complaint} ${other}`)) pts += 2;
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_radiculopathy",
+          condition: "Lumbar Radiculopathy (Sciatica / Nerve Root Irritation)",
+          probability: 0.74,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/back|sciatica|lumbar|shooting|leg/i, "Lower back or radiating limb discomfort reported"),
+            quote(/onset|duration|severity|pain/i, "Mechanical/radicular symptom profile documented in briefing")
+          ],
+          recommendedAction: "Clinician to consider neurological examination (straight leg raise, reflex check), screen bladder/saddle sensation, and review physiotherapy options.",
+          guidelineRef: "NICE NG59: Low back pain and sciatica"
+        },
+        {
+          id: "hyp_mechanical_back",
+          condition: "Non-Specific Mechanical Lumbosacral Strain",
+          probability: 0.2,
+          confidenceBucket: "medium",
+          keyFindings: ["Paraspinal muscular discomfort without progressive motor deficit"],
+          recommendedAction: "Clinician may consider gentle mobilization and simple analgesia guidance.",
+          guidelineRef: "NICE CKS: Back pain without radiculopathy"
+        },
+        {
+          id: "hyp_sacroiliac",
+          condition: "Sacroiliac Joint Dysfunction",
+          probability: 0.06,
+          confidenceBucket: "low",
+          keyFindings: ["Localized unilateral lumbosacral pain without distal neuropathic signs"],
+          recommendedAction: "Targeted pelvic examination and manual therapy evaluation if symptoms persist.",
+          guidelineRef: "BASS Clinical Guidelines"
+        }
+      ]
+    },
+    {
+      id: "knee_joint_injury",
+      score: (complaint, other) => {
+        const primary = /\b(?:knee|menisc(?:us|al)|cruciate|\bacl\b|patella|kneecap|joint\s+(?:pain|swelling|injury|lock(?:ing)?)|twisted\s+(?:my\s+)?knee|ankle\s+sprain)\b/i;
+        const secondary = /\b(?:swelling|swollen|twisting|twisted|football|sport|weight[- ]bearing|give\s+way|locked)\b/i;
+        let pts = 0;
+        if (primary.test(complaint)) pts += 4;
+        else if (primary.test(other)) pts += 2;
+        if (pts > 0 && secondary.test(`${complaint} ${other}`)) pts += 2;
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_knee_meniscal",
+          condition: "Acute Meniscal Tear / Soft Tissue Sprain",
+          probability: 0.72,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/knee|joint|swelling|twist|football|sprain/i, "Acute post-activity localized joint pain or swelling"),
+            quote(/walk|weight|severity|modifying/i, "Mechanical joint symptoms documented in pre-consultation briefing")
+          ],
+          recommendedAction: "Clinician examination for joint line tenderness (McMurray sign); discuss protected weight-bearing and rehabilitation options.",
+          guidelineRef: "NICE CKS: Knee pain - acute assessment"
+        },
+        {
+          id: "hyp_patellofemoral",
+          condition: "Patellofemoral Pain Syndrome / Ligamentous Strain",
+          probability: 0.21,
+          confidenceBucket: "medium",
+          keyFindings: ["Anterior/peripatellar discomfort aggravated by loading and stairs"],
+          recommendedAction: "Clinician to consider quadriceps rehabilitation, activity modification, and gait review.",
+          guidelineRef: "NICE CKS: Patellofemoral syndrome"
+        },
+        {
+          id: "hyp_joint_effusion",
+          condition: "Reactive Traumatic Joint Effusion",
+          probability: 0.07,
+          confidenceBucket: "low",
+          keyFindings: ["Localized intra-articular swelling without constitutional systemic signs"],
+          recommendedAction: "Consider knee ultrasound or plain radiograph if inability to bear weight persists (Ottawa Knee Rules).",
+          guidelineRef: "Ottawa Knee Clinical Decision Rules"
+        }
+      ]
+    },
+    {
+      id: "headache_migraine",
+      score: (complaint, other) => {
+        const primary = /\b(?:migraine|headache|headaches|head\s+pain|hemicrania|scotoma)\b/i;
+        const secondary = /\b(?:aura|photophobia|light\s+sensitivity|bright\s+lights|zigzag|zig-zag|flashing\s+lights|throbbing|pulsating|phonophobia)\b/i;
+        let pts = 0;
+        if (primary.test(complaint)) pts += 4;
+        else if (primary.test(other)) pts += 2;
+        if (secondary.test(complaint)) pts += 3;
+        else if (secondary.test(other)) pts += 2;
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_migraine_primary",
+          condition: "Primary Migraine (Probable with Typical Aura)",
+          probability: 0.76,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/headache|migraine|throbbing|aura|light|zigzag/i, "Cranial pain with sensory sensitivity or visual aura features"),
+            quote(/onset|duration|severity|nausea/i, "Episodic headache timeline and severity documented")
+          ],
+          recommendedAction: "Clinician to confirm ICHD-3 criteria, review contraception safety (if applicable), and discuss acute therapy options.",
+          guidelineRef: "NICE CG150: Headaches in over 12s"
+        },
+        {
+          id: "hyp_tension_headache",
+          condition: "Tension-Type Headache",
+          probability: 0.17,
+          confidenceBucket: "medium",
+          keyFindings: ["Non-vascular bilateral pressure pattern considered if aura/photophobia absent"],
+          recommendedAction: "Clinician to review analgesia frequency to avoid medication-overuse headache.",
+          guidelineRef: "BASH Guidelines 2024"
+        },
+        {
+          id: "hyp_cervicogenic_headache",
+          condition: "Cervicogenic Headache / Musculoskeletal",
+          probability: 0.07,
+          confidenceBucket: "low",
+          keyFindings: ["Postural or cervical musculoskeletal strain components to evaluate on exam"],
+          recommendedAction: "Ergonomic posture review and cervical spine examination.",
+          guidelineRef: "NICE CKS: Neck pain & headaches"
+        }
+      ]
+    },
+    {
+      id: "respiratory_urti",
+      score: (complaint, other) => {
+        const primary = /\b(?:cough|coughing|sore\s+throat|pharyngitis|tonsillitis|bronchitis|runny\s+nose|blocked\s+nose|nasal\s+congestion|wheez(?:e|ing)|shortness\s+of\s+breath|breathless(?:ness)?|chest\s+(?:pain|tightness|discomfort|infection)|common\s+cold|sputum|phlegm|hoarse)\b/i;
+        const systemic = /\b(?:fever|fevers|febrile|pyrexia|chills|rigors|body\s+aches|muscle\s+aches|myalgia)\b/i;
+        let pts = 0;
+        if (primary.test(complaint)) pts += 4;
+        else if (primary.test(other)) pts += 2;
+        if (pts > 0) {
+          if (systemic.test(`${complaint} ${other}`)) pts += 2;
+        } else if (systemic.test(complaint)) {
+          pts += 2;
+        }
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_viral_urti",
+          condition: "Acute Viral Upper Respiratory Tract Infection",
+          probability: 0.77,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/cough|fever|throat|nose|congestion|ache/i, "Acute upper respiratory or febrile viral symptom complex"),
+            quote(/onset|duration|fluid|severity/i, "Timeline and constitutional symptoms documented in intake")
+          ],
+          recommendedAction: "Clinician to confirm management; symptomatic self-care advice with safety-net for breathlessness or persistent high fever.",
+          guidelineRef: "NICE NG120: Cough (acute)"
+        },
+        {
+          id: "hyp_acute_bronchitis",
+          condition: "Acute Bronchitis",
+          probability: 0.16,
+          confidenceBucket: "medium",
+          keyFindings: ["Lower airway cough with bronchial irritation"],
+          recommendedAction: "Antibiotics generally not indicated for uncomplicated acute viral bronchitis (clinician to assess).",
+          guidelineRef: "NICE CKS: Chest infections"
+        },
+        {
+          id: "hyp_strep_pharyngitis",
+          condition: "Acute Pharyngotonsillitis (Centor / FeverPAIN)",
+          probability: 0.07,
+          confidenceBucket: "low",
+          keyFindings: ["Pharyngeal soreness documented; assess FeverPAIN / Centor criteria in clinic"],
+          recommendedAction: "Clinician to assess FeverPAIN score during face-to-face examination.",
+          guidelineRef: "NICE NG84: Sore throat (acute)"
+        }
+      ]
+    },
+    {
+      id: "abdominal_gi",
+      score: (complaint, other) => {
+        const primary = /\b(?:stomach|abdom(?:en|inal)|epigastric|belly|tummy|nausea|nauseous|vomit(?:ing|ed)?|diarrh(?:ea|oea)|bowel|gut|heartburn|reflux|indigestion|bloating|constipation|cramps)\b/i;
+        const secondary = /\b(?:meals|eating|food|appetite|stool|acid|fluid)\b/i;
+        let pts = 0;
+        if (primary.test(complaint)) pts += 4;
+        else if (primary.test(other)) pts += 2;
+        if (pts > 0 && secondary.test(`${complaint} ${other}`)) pts += 2;
+        return pts;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_dyspepsia_gerd",
+          condition: "Acute Functional Dyspepsia / Gastro-Oesophageal Reflux",
+          probability: 0.74,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/stomach|abdo|epigastric|heartburn|reflux|cramp|nausea/i, "Upper abdominal, reflux, or cramping GI discomfort"),
+            quote(/meal|eating|fluid|vomit|bowel/i, "Dietary/hydration tolerance documented in briefing")
+          ],
+          recommendedAction: "Clinician to examine abdomen, review reflux/dyspepsia management, and safety-net for red-flag GI features.",
+          guidelineRef: "NICE CG184: Gastro-oesophageal reflux disease and dyspepsia"
+        },
+        {
+          id: "hyp_viral_gastro",
+          condition: "Acute Viral Gastroenteritis",
+          probability: 0.19,
+          confidenceBucket: "medium",
+          keyFindings: ["Colicky abdominal discomfort, nausea, or altered bowel habit"],
+          recommendedAction: "Clinician to assess hydration tolerance and consider self-limiting advice.",
+          guidelineRef: "NICE CKS: Gastroenteritis"
+        },
+        {
+          id: "hyp_biliary_colic",
+          condition: "Biliary Colic Rule-Out",
+          probability: 0.07,
+          confidenceBucket: "low",
+          keyFindings: ["Post-prandial upper abdominal pain differential; examine right upper quadrant in clinic"],
+          recommendedAction: "Consider abdominal ultrasound if biliary features persist.",
+          guidelineRef: "NICE CG188: Gallstone disease"
+        }
+      ]
+    },
+    {
+      id: "urinary_uti",
+      score: (complaint, other) => {
+        const primary = /\b(?:dysuria|painful\s+urination|burning\s+(?:when\s+)?peeing|burning\s+urination|urinary\s+(?:frequency|urgency|tract)|uti|cystitis|cloudy\s+urine|passing\s+urine)\b/i;
+        if (primary.test(complaint)) return 5;
+        if (primary.test(other)) return 3;
+        return 0;
+      },
+      build: (quote) => [
+        {
+          id: "hyp_uncomplicated_uti",
+          condition: "Acute Uncomplicated Lower Urinary Tract Infection",
+          probability: 0.78,
+          confidenceBucket: "high",
+          keyFindings: [
+            quote(/urin|dysuria|peeing|cystitis|burning|bladder/i, "Lower urinary tract irritation symptoms documented"),
+            quote(/onset|duration|severity|fever/i, "Symptom timeline documented for clinician confirmation")
+          ],
+          recommendedAction: "Clinician to confirm urinalysis / dipstick and assess for flank tenderness or fever (upper tract exclusion).",
+          guidelineRef: "NICE NG109: Urinary tract infection (lower)"
+        },
+        {
+          id: "hyp_urethral_irritation",
+          condition: "Non-Infective Urethral / Bladder Irritation",
+          probability: 0.15,
+          confidenceBucket: "medium",
+          keyFindings: ["Alternative differential if dipstick and midstream urine culture are negative"],
+          recommendedAction: "Review hydration, irritant exposures, and test results if symptoms persist.",
+          guidelineRef: "NICE CKS: Urinary tract infection (lower)"
+        },
+        {
+          id: "hyp_pyelonephritis_ruleout",
+          condition: "Early Pyelonephritis Rule-Out",
+          probability: 0.07,
+          confidenceBucket: "low",
+          keyFindings: ["Lower probability in absence of rigors or loin tenderness; verify costovertebral angle exam"],
+          recommendedAction: "Same-day reassessment advised if high fever, rigors, vomiting, or loin pain develop.",
+          guidelineRef: "NICE NG111: Pyelonephritis (acute)"
+        }
+      ]
+    }
+  ];
+}
+var CLINICAL_REASONER_RULES = createClinicalReasonerRules();
+
+// src/demo/lib/triageSuggestion.ts
+var PATHWAY_LABELS = {
+  same_day_gp: "Same-Day Urgent GP Review",
+  routine_gp: "Routine GP Consultation",
+  specialist_referral: "Direct Specialist Referral",
+  emergency_transfer: "Emergency Transfer (A&E / 999)",
+  self_care_safety_net: "Self-Care + Safety-Net"
+};
+function pathwayLabel(pathway) {
+  return PATHWAY_LABELS[pathway];
+}
+
+// src/demo/lib/pathwayGuidance.ts
+function buildPatientGuidancePrompt(params) {
+  return [
+    "SYSTEM INSTRUCTION: You are a clinical communication assistant summarizing post-review preparation instructions for a patient after a clinician has approved a care pathway.",
+    "Write warm, clear, practical, assistive instructions strictly grounded in the pre-consultation briefing below.",
+    "Do NOT invent medications, allergies, travel history, or symptoms that are not present in the briefing.",
+    'Do NOT claim a definitive diagnosis (never write "you have", "confirmed diagnosis", or "diagnosis is") and do NOT write direct prescribing orders with milligram doses.',
+    "Return ONLY valid JSON matching this schema:",
+    '{"headline": string, "nextStep": string, "howToPrepare": string[], "whatToBring": string[], "safetyNetting": string[]}',
+    "Keep each bullet concise (max 180 characters) and limit each array to 3 items.",
+    "",
+    `Approved pathway: ${params.pathwayTitle} (${params.pathway})`,
+    params.conditionLabel ? `Clinical focus: ${params.conditionLabel}` : "",
+    params.clinicianNotes ? `Clinician note to incorporate: ${params.clinicianNotes}` : "",
+    "",
+    "### Pre-Consultation Briefing ###",
+    params.reportMarkdown
+  ].filter(Boolean).join("\n");
 }
 
 // src/demo/lib/liveEngine.ts
@@ -371,15 +773,18 @@ var MAX_PREVIOUS_ANSWERS = 20;
 var MAX_PREVIOUS_ANSWER_CHARS = 300;
 var RATE_LIMIT_PER_MINUTE = 20;
 var RATE_LIMIT_PER_HOUR = 200;
+var REVIEW_LIMIT_PER_MINUTE = 8;
+var REVIEW_LIMIT_PER_HOUR = 60;
 var MINUTE_MS = 6e4;
 var HOUR_MS = 36e5;
 var MAX_TRACKED_IPS = 5e3;
 var rateBuckets = /* @__PURE__ */ new Map();
-function checkRateLimit(ip, now = Date.now()) {
-  if (rateBuckets.size > MAX_TRACKED_IPS) {
-    rateBuckets.clear();
+var reviewRateBuckets = /* @__PURE__ */ new Map();
+function consumeRateBucket(store, ip, limitPerMinute, limitPerHour, now) {
+  if (store.size > MAX_TRACKED_IPS) {
+    store.clear();
   }
-  const bucket = rateBuckets.get(ip) ?? {
+  const bucket = store.get(ip) ?? {
     minuteCount: 0,
     minuteStart: now,
     hourCount: 0,
@@ -395,8 +800,17 @@ function checkRateLimit(ip, now = Date.now()) {
   }
   bucket.minuteCount += 1;
   bucket.hourCount += 1;
-  rateBuckets.set(ip, bucket);
-  return bucket.minuteCount <= RATE_LIMIT_PER_MINUTE && bucket.hourCount <= RATE_LIMIT_PER_HOUR;
+  store.set(ip, bucket);
+  return bucket.minuteCount <= limitPerMinute && bucket.hourCount <= limitPerHour;
+}
+function checkRateLimit(ip, now = Date.now()) {
+  return consumeRateBucket(rateBuckets, ip, RATE_LIMIT_PER_MINUTE, RATE_LIMIT_PER_HOUR, now);
+}
+function checkRateLimitForRole(ip, role, now = Date.now()) {
+  if (role === "differentials" || role === "patient_guidance") {
+    return consumeRateBucket(reviewRateBuckets, ip, REVIEW_LIMIT_PER_MINUTE, REVIEW_LIMIT_PER_HOUR, now);
+  }
+  return checkRateLimit(ip, now);
 }
 function asString(value, maxChars) {
   if (typeof value !== "string") return null;
@@ -575,7 +989,11 @@ async function runDifferentials(body, opts) {
   const prompt = `${HYPOTHESIS_SYSTEM_PROMPT}
 
 ${buildHypothesisPrompt(reportMarkdown)}`;
-  const text = await callGemini(prompt, opts, { temperature: 0.25, maxOutputTokens: 1024 });
+  const text = await callGemini(prompt, opts, {
+    temperature: 0.25,
+    maxOutputTokens: 1024,
+    responseMimeType: "application/json"
+  });
   if (!text) return fallbackResponse(502, "model_unavailable");
   const stripped = text.trim().replace(/^```(?:json)?\n?/i, "").replace(/```\s*$/i, "").trim();
   let parsed;
@@ -591,43 +1009,149 @@ ${buildHypothesisPrompt(reportMarkdown)}`;
     console.error("[demo-live] differentials: unexpected JSON shape:", stripped.slice(0, 400));
     return fallbackResponse(200, "invalid_hypotheses");
   }
+  const TIER_PREFIX = {
+    emergency_transfer: "Immediate escalation to A&E recommended for clinician assessment:",
+    same_day_gp: "Same-day GP review advised:",
+    specialist_referral: "Specialist referral assessment advised:",
+    self_care_safety_net: "Self-care and safety-netting advised:",
+    routine_gp: "Routine GP review advised:"
+  };
   const hypotheses = [];
   rawHypotheses.slice(0, 3).forEach((raw, idx) => {
     const rawItem = raw;
     const label = asString(rawItem.label ?? rawItem.diagnosis, 120);
-    const rationale = asString(raw?.rationale, 400);
+    const rationale = asString(rawItem.rationale, 400);
+    const explicitAction = asString(rawItem.recommended_action ?? rawItem.recommendedAction, 400);
     if (!label) return;
-    const rawBucket = raw?.confidence_bucket;
+    const rawTier = asString(rawItem.urgency_tier, 32);
+    const urgencyTier = rawTier && VALID_PATHWAYS.includes(rawTier) ? rawTier : null;
+    const rawBucket = rawItem.confidence_bucket;
     const bucket = rawBucket === "medium" || rawBucket === "low" ? rawBucket : idx === 0 ? "high" : idx === 1 ? "medium" : "low";
     const base = PROBABILITY_BY_BUCKET[bucket];
     const probability = Math.round(Math.max(0.1, Math.min(0.95, base - idx * 0.08)) * 100) / 100;
-    const evidence = Array.isArray(raw?.supporting_evidence_refs) ? raw.supporting_evidence_refs.map((ref) => asString(ref, 200)).filter((ref) => Boolean(ref)).slice(0, 4) : [];
+    const evidence = Array.isArray(rawItem.supporting_evidence_refs) ? rawItem.supporting_evidence_refs.map((ref) => asString(ref, 200)).filter((ref) => Boolean(ref)).slice(0, 4) : [];
+    const baseAction = explicitAction ?? rationale ?? "Clinician review and physical examination indicated.";
+    const recommendedAction = urgencyTier ? `${TIER_PREFIX[urgencyTier]} ${baseAction}` : baseAction;
     const card = {
       id: `hyp_live_${idx + 1}_${Date.now()}`,
       condition: label,
       probability,
       confidenceBucket: bucket,
       keyFindings: evidence.length > 0 ? evidence : [rationale ?? "Grounded in patient intake report."],
-      recommendedAction: rationale ?? "Clinician review and physical examination indicated.",
+      recommendedAction,
       guidelineRef: "Clinician review \u2014 generated hypothesis, not a calibrated estimate"
     };
-    const cardText = [card.condition, ...card.keyFindings, card.recommendedAction].join(" ");
+    const cardText = [
+      card.condition,
+      ...card.keyFindings,
+      rationale ?? "",
+      card.recommendedAction
+    ].join(" ");
     const guardrail = evaluateAssistiveOnlyGuardrails(cardText);
-    if (guardrail.action === "escalate") return;
-    if (guardrail.action === "abstain") {
-      card.recommendedAction = buildAssistiveOnlyAbstainNote(guardrail.reason ?? "Policy gate triggered.");
+    if (guardrail.action === "escalate") {
+      card.recommendedAction = buildAssistiveOnlyEscalationNote(
+        guardrail.reason ?? "Escalation language detected."
+      );
+    } else if (guardrail.action === "abstain") {
+      card.recommendedAction = buildAssistiveOnlyAbstainNote(
+        guardrail.reason ?? "Policy gate triggered."
+      );
     }
     hypotheses.push(card);
   });
   if (hypotheses.length === 0) return fallbackResponse(200, "all_cards_gated");
   return { status: 200, body: { hypotheses } };
 }
+var VALID_PATHWAYS = [
+  "same_day_gp",
+  "routine_gp",
+  "specialist_referral",
+  "emergency_transfer",
+  "self_care_safety_net"
+];
+async function runPatientGuidance(body, opts) {
+  const reportMarkdown = asString(body.reportMarkdown, MAX_REPORT_CHARS);
+  const rawPathway = asString(body.pathway, 40);
+  if (!reportMarkdown || !rawPathway || !VALID_PATHWAYS.includes(rawPathway)) {
+    return fallbackResponse(400, "invalid_payload");
+  }
+  const pathway = rawPathway;
+  const pathwayTitle = asString(body.pathwayTitle, 80) ?? pathwayLabel(pathway);
+  const conditionLabel = asString(body.conditionLabel, 140) ?? void 0;
+  const clinicianNotes = asString(body.clinicianNotes, 500) ?? void 0;
+  const prompt = buildPatientGuidancePrompt({
+    pathway,
+    pathwayTitle,
+    conditionLabel,
+    reportMarkdown,
+    clinicianNotes
+  });
+  const text = await callGemini(prompt, opts, {
+    temperature: 0.25,
+    maxOutputTokens: 700,
+    responseMimeType: "application/json"
+  });
+  if (!text) return fallbackResponse(502, "model_unavailable");
+  const stripped = text.trim().replace(/^```(?:json)?\n?/i, "").replace(/```\s*$/i, "").trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(stripped);
+  } catch {
+    return fallbackResponse(200, "unparseable_json");
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    return fallbackResponse(200, "invalid_guidance_shape");
+  }
+  const obj = parsed;
+  const headline = asString(obj.headline, 240);
+  const nextStep = asString(obj.nextStep, 320);
+  const howToPrepare = asStringList(obj.howToPrepare, 4, 220);
+  const whatToBring = asStringList(obj.whatToBring, 4, 220);
+  const safetyNetting = asStringList(obj.safetyNetting, 4, 220);
+  if (!headline || !nextStep || !howToPrepare || !whatToBring || !safetyNetting) {
+    return fallbackResponse(200, "invalid_guidance_fields");
+  }
+  const combinedText = [
+    headline,
+    nextStep,
+    ...howToPrepare,
+    ...whatToBring,
+    ...safetyNetting
+  ].join(" ");
+  const guardrail = evaluateAssistiveOnlyGuardrails(combinedText);
+  if (guardrail.action === "abstain") {
+    return fallbackResponse(200, "guardrail_abstain");
+  }
+  if (guardrail.action === "escalate" && pathway !== "emergency_transfer") {
+    return fallbackResponse(200, "guardrail_escalate");
+  }
+  return {
+    status: 200,
+    body: {
+      guidance: {
+        headline,
+        nextStep,
+        howToPrepare,
+        whatToBring,
+        safetyNetting
+      }
+    }
+  };
+}
 async function handleDemoApiRequest(body, opts) {
   if (opts.killSwitch) return fallbackResponse(503, "live_disabled");
   if (!opts.apiKey) return fallbackResponse(503, "not_configured");
-  if (opts.ip && !checkRateLimit(opts.ip)) return fallbackResponse(429, "rate_limited");
   const role = body?.role;
-  const validRoles = ["interviewer", "report_writer", "patient_simulator", "differentials"];
+  if (opts.ip && !checkRateLimitForRole(opts.ip, typeof role === "string" ? role : "")) {
+    return fallbackResponse(429, "rate_limited");
+  }
+  const validRoles = [
+    "interviewer",
+    "report_writer",
+    "patient_simulator",
+    "differentials",
+    "patient_guidance"
+  ];
   if (typeof role !== "string" || !validRoles.includes(role)) {
     return fallbackResponse(400, "invalid_role");
   }
@@ -642,6 +1166,8 @@ async function handleDemoApiRequest(body, opts) {
       return runPatientSimulator(request, modelOpts);
     case "differentials":
       return runDifferentials(request, modelOpts);
+    case "patient_guidance":
+      return runPatientGuidance(request, modelOpts);
   }
 }
 

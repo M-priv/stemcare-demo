@@ -28,9 +28,12 @@ import {
 } from './medgemmaChatService';
 import { buildPatientPrompt } from './patientSimulator';
 import { buildHypothesisPrompt, HYPOTHESIS_SYSTEM_PROMPT } from './differentials';
+import { buildPatientGuidancePrompt } from './pathwayGuidance';
+import { pathwayLabel, type ActionPathway } from './triageSuggestion';
 import {
   evaluateAssistiveOnlyGuardrails,
   buildAssistiveOnlyAbstainNote,
+  buildAssistiveOnlyEscalationNote,
 } from './assistiveOnlyGuardrails';
 import {
   validateGeneratedQuestion,
@@ -44,7 +47,8 @@ export type DemoApiRole =
   | 'interviewer'
   | 'report_writer'
   | 'patient_simulator'
-  | 'differentials';
+  | 'differentials'
+  | 'patient_guidance';
 
 export interface DemoApiRequest {
   role?: unknown;
@@ -58,6 +62,10 @@ export interface DemoApiRequest {
   question?: unknown;
   config?: unknown;
   reportMarkdown?: unknown;
+  pathway?: unknown;
+  pathwayTitle?: unknown;
+  conditionLabel?: unknown;
+  clinicianNotes?: unknown;
 }
 
 export interface DemoApiOptions {
@@ -100,18 +108,27 @@ interface RateBucket {
 
 const RATE_LIMIT_PER_MINUTE = 20;
 const RATE_LIMIT_PER_HOUR = 200;
+const REVIEW_LIMIT_PER_MINUTE = 8;
+const REVIEW_LIMIT_PER_HOUR = 60;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 const MAX_TRACKED_IPS = 5_000;
 
 const rateBuckets = new Map<string, RateBucket>();
+const reviewRateBuckets = new Map<string, RateBucket>();
 
-export function checkRateLimit(ip: string, now: number = Date.now()): boolean {
-  if (rateBuckets.size > MAX_TRACKED_IPS) {
-    rateBuckets.clear(); // crude prune; safe because limits are best-effort
+function consumeRateBucket(
+  store: Map<string, RateBucket>,
+  ip: string,
+  limitPerMinute: number,
+  limitPerHour: number,
+  now: number,
+): boolean {
+  if (store.size > MAX_TRACKED_IPS) {
+    store.clear(); // crude prune; safe because limits are best-effort
   }
 
-  const bucket = rateBuckets.get(ip) ?? {
+  const bucket = store.get(ip) ?? {
     minuteCount: 0,
     minuteStart: now,
     hourCount: 0,
@@ -129,9 +146,20 @@ export function checkRateLimit(ip: string, now: number = Date.now()): boolean {
 
   bucket.minuteCount += 1;
   bucket.hourCount += 1;
-  rateBuckets.set(ip, bucket);
+  store.set(ip, bucket);
 
-  return bucket.minuteCount <= RATE_LIMIT_PER_MINUTE && bucket.hourCount <= RATE_LIMIT_PER_HOUR;
+  return bucket.minuteCount <= limitPerMinute && bucket.hourCount <= limitPerHour;
+}
+
+export function checkRateLimit(ip: string, now: number = Date.now()): boolean {
+  return consumeRateBucket(rateBuckets, ip, RATE_LIMIT_PER_MINUTE, RATE_LIMIT_PER_HOUR, now);
+}
+
+function checkRateLimitForRole(ip: string, role: string, now: number = Date.now()): boolean {
+  if (role === 'differentials' || role === 'patient_guidance') {
+    return consumeRateBucket(reviewRateBuckets, ip, REVIEW_LIMIT_PER_MINUTE, REVIEW_LIMIT_PER_HOUR, now);
+  }
+  return checkRateLimit(ip, now);
 }
 
 // =============================================================================
@@ -195,7 +223,7 @@ function isInterviewTopic(value: string): value is InterviewTopic {
 async function callGemini(
   prompt: string,
   opts: { apiKey: string; model: string },
-  generationConfig: { temperature: number; maxOutputTokens: number },
+  generationConfig: { temperature: number; maxOutputTokens: number; responseMimeType?: 'application/json' },
 ): Promise<string | null> {
   // Up to two retries for transient upstream failures (Google 503
   // high-demand / 429 rate limit). These come back in ~1s and gemini lite
@@ -372,7 +400,11 @@ async function runDifferentials(body: DemoApiRequest, opts: { apiKey: string; mo
   // invents its own key names ("differential_hypotheses"/"diagnosis") and the
   // strict parser below rejects every card.
   const prompt = `${HYPOTHESIS_SYSTEM_PROMPT}\n\n${buildHypothesisPrompt(reportMarkdown)}`;
-  const text = await callGemini(prompt, opts, { temperature: 0.25, maxOutputTokens: 1024 });
+  const text = await callGemini(prompt, opts, {
+    temperature: 0.25,
+    maxOutputTokens: 1024,
+    responseMimeType: 'application/json',
+  });
   if (!text) return fallbackResponse(502, 'model_unavailable');
 
   const stripped = text.trim().replace(/^```(?:json)?\n?/i, '').replace(/```\s*$/i, '').trim();
@@ -395,14 +427,37 @@ async function runDifferentials(body: DemoApiRequest, opts: { apiKey: string; mo
     return fallbackResponse(200, 'invalid_hypotheses');
   }
 
+  const TIER_PREFIX: Record<ActionPathway, string> = {
+    emergency_transfer: 'Immediate escalation to A&E recommended for clinician assessment:',
+    same_day_gp: 'Same-day GP review advised:',
+    specialist_referral: 'Specialist referral assessment advised:',
+    self_care_safety_net: 'Self-care and safety-netting advised:',
+    routine_gp: 'Routine GP review advised:',
+  };
+
   const hypotheses: DifferentialHypothesis[] = [];
   rawHypotheses.slice(0, 3).forEach((raw, idx) => {
-    const rawItem = raw as { label?: unknown; diagnosis?: unknown };
+    const rawItem = raw as {
+      label?: unknown;
+      diagnosis?: unknown;
+      rationale?: unknown;
+      recommended_action?: unknown;
+      recommendedAction?: unknown;
+      urgency_tier?: unknown;
+      confidence_bucket?: unknown;
+      supporting_evidence_refs?: unknown;
+    };
     const label = asString(rawItem.label ?? rawItem.diagnosis, 120);
-    const rationale = asString((raw as { rationale?: unknown })?.rationale, 400);
+    const rationale = asString(rawItem.rationale, 400);
+    const explicitAction = asString(rawItem.recommended_action ?? rawItem.recommendedAction, 400);
     if (!label) return;
 
-    const rawBucket = (raw as { confidence_bucket?: unknown })?.confidence_bucket;
+    const rawTier = asString(rawItem.urgency_tier, 32);
+    const urgencyTier = rawTier && VALID_PATHWAYS.includes(rawTier as ActionPathway)
+      ? (rawTier as ActionPathway)
+      : null;
+
+    const rawBucket = rawItem.confidence_bucket;
     const bucket: 'high' | 'medium' | 'low' = rawBucket === 'medium' || rawBucket === 'low'
       ? rawBucket
       : idx === 0 ? 'high' : idx === 1 ? 'medium' : 'low';
@@ -410,29 +465,48 @@ async function runDifferentials(body: DemoApiRequest, opts: { apiKey: string; mo
     const base = PROBABILITY_BY_BUCKET[bucket];
     const probability = Math.round(Math.max(0.1, Math.min(0.95, base - idx * 0.08)) * 100) / 100;
 
-    const evidence = Array.isArray((raw as { supporting_evidence_refs?: unknown })?.supporting_evidence_refs)
-      ? ((raw as { supporting_evidence_refs?: unknown[] }).supporting_evidence_refs as unknown[])
+    const evidence = Array.isArray(rawItem.supporting_evidence_refs)
+      ? (rawItem.supporting_evidence_refs as unknown[])
         .map((ref) => asString(ref, 200))
         .filter((ref): ref is string => Boolean(ref))
         .slice(0, 4)
       : [];
+
+    const baseAction =
+      explicitAction ?? rationale ?? 'Clinician review and physical examination indicated.';
+    const recommendedAction = urgencyTier
+      ? `${TIER_PREFIX[urgencyTier]} ${baseAction}`
+      : baseAction;
 
     const card: DifferentialHypothesis = {
       id: `hyp_live_${idx + 1}_${Date.now()}`,
       condition: label,
       probability,
       confidenceBucket: bucket,
-      keyFindings: evidence.length > 0 ? evidence : [rationale ?? 'Grounded in patient intake report.'],
-      recommendedAction: rationale ?? 'Clinician review and physical examination indicated.',
+      keyFindings:
+        evidence.length > 0
+          ? evidence
+          : [rationale ?? 'Grounded in patient intake report.'],
+      recommendedAction,
       guidelineRef: 'Clinician review — generated hypothesis, not a calibrated estimate',
     };
 
-    // Gate each card server-side with the assistive-only policy.
-    const cardText = [card.condition, ...card.keyFindings, card.recommendedAction].join(' ');
+    // Gate each card server-side with the assistive-only policy without silently deleting conditions.
+    const cardText = [
+      card.condition,
+      ...card.keyFindings,
+      rationale ?? '',
+      card.recommendedAction,
+    ].join(' ');
     const guardrail = evaluateAssistiveOnlyGuardrails(cardText);
-    if (guardrail.action === 'escalate') return;
-    if (guardrail.action === 'abstain') {
-      card.recommendedAction = buildAssistiveOnlyAbstainNote(guardrail.reason ?? 'Policy gate triggered.');
+    if (guardrail.action === 'escalate') {
+      card.recommendedAction = buildAssistiveOnlyEscalationNote(
+        guardrail.reason ?? 'Escalation language detected.',
+      );
+    } else if (guardrail.action === 'abstain') {
+      card.recommendedAction = buildAssistiveOnlyAbstainNote(
+        guardrail.reason ?? 'Policy gate triggered.',
+      );
     }
     hypotheses.push(card);
   });
@@ -440,6 +514,96 @@ async function runDifferentials(body: DemoApiRequest, opts: { apiKey: string; mo
   if (hypotheses.length === 0) return fallbackResponse(200, 'all_cards_gated');
 
   return { status: 200, body: { hypotheses } };
+}
+
+const VALID_PATHWAYS: ActionPathway[] = [
+  'same_day_gp',
+  'routine_gp',
+  'specialist_referral',
+  'emergency_transfer',
+  'self_care_safety_net',
+];
+
+async function runPatientGuidance(
+  body: DemoApiRequest,
+  opts: { apiKey: string; model: string },
+): Promise<DemoApiResponse> {
+  const reportMarkdown = asString(body.reportMarkdown, MAX_REPORT_CHARS);
+  const rawPathway = asString(body.pathway, 40);
+  if (!reportMarkdown || !rawPathway || !VALID_PATHWAYS.includes(rawPathway as ActionPathway)) {
+    return fallbackResponse(400, 'invalid_payload');
+  }
+
+  const pathway = rawPathway as ActionPathway;
+  const pathwayTitle = asString(body.pathwayTitle, 80) ?? pathwayLabel(pathway);
+  const conditionLabel = asString(body.conditionLabel, 140) ?? undefined;
+  const clinicianNotes = asString(body.clinicianNotes, 500) ?? undefined;
+
+  const prompt = buildPatientGuidancePrompt({
+    pathway,
+    pathwayTitle,
+    conditionLabel,
+    reportMarkdown,
+    clinicianNotes,
+  });
+
+  const text = await callGemini(prompt, opts, {
+    temperature: 0.25,
+    maxOutputTokens: 700,
+    responseMimeType: 'application/json',
+  });
+  if (!text) return fallbackResponse(502, 'model_unavailable');
+
+  const stripped = text.trim().replace(/^```(?:json)?\n?/i, '').replace(/```\s*$/i, '').trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripped);
+  } catch {
+    return fallbackResponse(200, 'unparseable_json');
+  }
+
+  if (typeof parsed !== 'object' || parsed === null) {
+    return fallbackResponse(200, 'invalid_guidance_shape');
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const headline = asString(obj.headline, 240);
+  const nextStep = asString(obj.nextStep, 320);
+  const howToPrepare = asStringList(obj.howToPrepare, 4, 220);
+  const whatToBring = asStringList(obj.whatToBring, 4, 220);
+  const safetyNetting = asStringList(obj.safetyNetting, 4, 220);
+
+  if (!headline || !nextStep || !howToPrepare || !whatToBring || !safetyNetting) {
+    return fallbackResponse(200, 'invalid_guidance_fields');
+  }
+
+  const combinedText = [
+    headline,
+    nextStep,
+    ...howToPrepare,
+    ...whatToBring,
+    ...safetyNetting,
+  ].join(' ');
+  const guardrail = evaluateAssistiveOnlyGuardrails(combinedText);
+  if (guardrail.action === 'abstain') {
+    return fallbackResponse(200, 'guardrail_abstain');
+  }
+  if (guardrail.action === 'escalate' && pathway !== 'emergency_transfer') {
+    return fallbackResponse(200, 'guardrail_escalate');
+  }
+
+  return {
+    status: 200,
+    body: {
+      guidance: {
+        headline,
+        nextStep,
+        howToPrepare,
+        whatToBring,
+        safetyNetting,
+      },
+    },
+  };
 }
 
 // =============================================================================
@@ -452,10 +616,17 @@ export async function handleDemoApiRequest(
 ): Promise<DemoApiResponse> {
   if (opts.killSwitch) return fallbackResponse(503, 'live_disabled');
   if (!opts.apiKey) return fallbackResponse(503, 'not_configured');
-  if (opts.ip && !checkRateLimit(opts.ip)) return fallbackResponse(429, 'rate_limited');
-
   const role = (body as DemoApiRequest)?.role;
-  const validRoles: DemoApiRole[] = ['interviewer', 'report_writer', 'patient_simulator', 'differentials'];
+  if (opts.ip && !checkRateLimitForRole(opts.ip, typeof role === 'string' ? role : '')) {
+    return fallbackResponse(429, 'rate_limited');
+  }
+  const validRoles: DemoApiRole[] = [
+    'interviewer',
+    'report_writer',
+    'patient_simulator',
+    'differentials',
+    'patient_guidance',
+  ];
   if (typeof role !== 'string' || !validRoles.includes(role as DemoApiRole)) {
     return fallbackResponse(400, 'invalid_role');
   }
@@ -472,5 +643,7 @@ export async function handleDemoApiRequest(
       return runPatientSimulator(request, modelOpts);
     case 'differentials':
       return runDifferentials(request, modelOpts);
+    case 'patient_guidance':
+      return runPatientGuidance(request, modelOpts);
   }
 }

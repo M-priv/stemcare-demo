@@ -76,3 +76,93 @@ describe('differentials — red-flag hard gate', () => {
     expect(result.blocked).toBe(false);
   });
 });
+
+describe('differentials — negation awareness, rule specificity, and confidence calibration', () => {
+  it('does NOT block on negative red-flag phrasings such as "No red flag identified"', async () => {
+    const result = await generateDifferentialHypotheses(
+      '## Chief Complaint\nMild tension headache\n## Red Flags\nNo red flag identified. No emergency red flags detected.',
+      'custom',
+    );
+    expect(result.blocked).toBe(false);
+    expect(result.hypotheses.length).toBeGreaterThan(0);
+  });
+
+  it('diagnoses gastrointestinal pathology instead of URTI when report has GI symptoms and negative "no chest pain" / "no fever"', async () => {
+    const report = [
+      '## Chief Complaint',
+      'Abdominal cramps with nausea, vomiting, and loose stools for 24 hours',
+      '',
+      '## History of Present Illness',
+      '- **Associated Symptoms**: Nausea, vomiting three times, watery diarrhoea [[4]]',
+      '- **Pertinent Negatives**: No chest pain, no cough, no sore throat, no fever [[6]]',
+      '',
+      '## Red Flags',
+      'Screened negative for emergency red flags.',
+    ].join('\n');
+
+    const result = await generateDifferentialHypotheses(report, 'custom');
+    expect(result.blocked).toBe(false);
+    expect(result.hypotheses[0]?.condition).toMatch(/dyspepsia|gastro|reflux/i);
+    expect(result.hypotheses[0]?.condition).not.toMatch(/upper respiratory|influenza/i);
+  });
+
+  it('does NOT false-trigger lumbar radiculopathy on "pain came back" or "back of throat"', async () => {
+    const report = [
+      '## Chief Complaint',
+      'Sore throat at the back of throat with runny nose',
+      '',
+      '## History of Present Illness',
+      '- **Onset & Duration**: It came back two days ago after resolving briefly [[4]]',
+      '- **Pertinent Negatives**: No lower back pain, no leg numbness [[6]]',
+      '',
+      '## Red Flags',
+      'Screened negative for emergency red flags.',
+    ].join('\n');
+
+    const result = await generateDifferentialHypotheses(report, 'custom');
+    expect(result.blocked).toBe(false);
+    for (const h of result.hypotheses) {
+      expect(h.condition).not.toMatch(/lumbar|radiculopathy|sciatica/i);
+    }
+  });
+
+  it('ignores Pertinent Negatives when scoring knee, migraine, malaria, and UTI rules', async () => {
+    const report = [
+      '## Chief Complaint',
+      'Burning urination and urinary frequency since yesterday',
+      '',
+      '## History of Present Illness',
+      '- **Associated Symptoms**: Dysuria and urinary frequency [[4]]',
+      '- **Pertinent Negatives**: No knee pain, no headache, no cough, no recent travel [[6]]',
+      '',
+      '## Red Flags',
+      'Screened negative for emergency red flags.',
+    ].join('\n');
+
+    const result = await generateDifferentialHypotheses(report, 'custom');
+    expect(result.blocked).toBe(false);
+    expect(result.hypotheses[0]?.condition).toMatch(/urinary|uti/i);
+    for (const h of result.hypotheses) {
+      expect(h.condition).not.toMatch(/meniscal|ligament|malaria/i);
+    }
+  });
+
+  it('uses calibrated medium confidence and routine framing for unmatched general complaints', async () => {
+    const report = [
+      '## Chief Complaint',
+      'Mild itchy rash on left forearm for two days',
+      '',
+      '## History of Present Illness',
+      '- **Pertinent Negatives**: No fever, no breathing difficulties [[4]]',
+      '',
+      '## Red Flags',
+      'Screened negative for emergency red flags.',
+    ].join('\n');
+
+    const result = await generateDifferentialHypotheses(report, 'custom');
+    expect(result.blocked).toBe(false);
+    expect(result.hypotheses[0]?.confidenceBucket).not.toBe('high');
+    expect(result.hypotheses[0]?.probability).toBeLessThanOrEqual(0.65);
+    expect(result.hypotheses[0]?.recommendedAction).not.toMatch(/within 48 hours/i);
+  });
+});

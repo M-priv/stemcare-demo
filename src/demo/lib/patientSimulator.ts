@@ -174,18 +174,32 @@ export async function generatePatientResponse(
   } else if (qLower.includes('allerg')) {
     // Must precede the medication branch: the allergy screen mentions
     // "medication allergies" and used to return the paracetamol line.
-    candidate = "No, I don't have any allergies to medications that I know of.";
+    candidate = config.condition === 'Flu'
+      ? 'Yes, I am allergic to penicillin (had a mild rash as a child).'
+      : "No, I don't have any allergies to medications that I know of.";
   } else if (qLower.includes('medical condition') || qLower.includes('condition')) {
     candidate = 'No long-term conditions that I know of.';
   } else if (qLower.includes('family') || qLower.includes('smoking') || qLower.includes('alcohol') || qLower.includes('social')) {
     candidate = "Nothing relevant; I don't smoke, and family history is unremarkable.";
   } else if (qLower.includes('better or worse') || qLower.includes('constant or intermittent') || qLower.includes('make it worse')) {
-    candidate = 'Movement and bright light make it worse, and it is fairly constant.';
+    candidate = config.condition === 'Malaria'
+      ? 'The fevers spike every other day with chills, and my urine has looked dark like tea since yesterday.'
+      : config.condition === 'Flu'
+        ? 'Rest helps slightly, though the muscle aches and sore throat stay constant.'
+        : 'Movement and bright light make it worse, and it is fairly constant.';
   } else if (qLower.includes('fluids') || qLower.includes('vomit') || qLower.includes('keeping fluids')) {
     candidate = 'Yes, I am keeping fluids down without a problem.';
   } else if (qLower.includes('medication') || qLower.includes('drug') || qLower.includes('tablet') || qLower.includes('took')) {
     const medSymptom = config.selectedSymptoms.find((s) => s.includes('SSRI') || s.includes('cough syrup') || s.includes('Ibuprofen'));
-    candidate = medSymptom || 'I took some paracetamol earlier today, but it didn’t make much difference.';
+    if (medSymptom) {
+      candidate = medSymptom;
+    } else if (config.condition === 'Migraine') {
+      candidate = 'I take Microgynon 30 (combined contraceptive pill) daily, and took 400mg ibuprofen earlier with no relief.';
+    } else if (config.condition === 'Malaria') {
+      candidate = 'I was prescribed Malarone, but stopped taking it after day 3 because of stomach upset.';
+    } else {
+      candidate = 'I took some paracetamol earlier today, but it didn’t make much difference.';
+    }
   } else if (qLower.includes('other symptom') || qLower.includes('alongside') || qLower.includes('also')) {
     const remaining = config.selectedSymptoms.filter((s) => !config.previousAnswers.includes(s));
     candidate = remaining[0] || 'Nothing else unusual, just feeling completely exhausted.';

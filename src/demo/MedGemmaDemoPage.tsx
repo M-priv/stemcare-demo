@@ -25,7 +25,12 @@ import {
 } from './lib/patientSimulator';
 import { generateDifferentialHypotheses } from './lib/differentials';
 import { createInitialReport } from './lib/medgemmaEngine';
-import { isLiveMode } from './lib/demoApi';
+import { isLiveMode, requestPatientGuidance } from './lib/demoApi';
+import { pathwayLabel } from './lib/triageSuggestion';
+import {
+  buildPatientPathwayGuidance,
+  formatCarePlanAsMarkdown,
+} from './lib/pathwayGuidance';
 import type { ReportCitationSource } from './lib/markdown';
 import {
   computeCoverageStatus,
@@ -61,6 +66,51 @@ const CUSTOM_STARTER_CHIPS = [
   'Lower back pain shooting down left leg',
   'Persistent dry cough with mild breathlessness',
 ];
+
+const STOP_WORDS = new Set([
+  'with', 'have', 'that', 'this', 'from', 'just', 'been', 'about', 'feel', 'feeling',
+  'very', 'really', 'some', 'more', 'since', 'today', 'yesterday', 'when', 'what',
+  'none', 'also', 'pain', 'ache', 'mild', 'severe', 'started', 'hours', 'days',
+]);
+
+function didManualInputDiverge(
+  input: string,
+  scenario: (typeof DEMO_SCENARIOS)[number] | undefined,
+  isOpeningAnswer: boolean,
+): boolean {
+  if (!scenario) return false;
+  const trimmed = input.trim();
+  const normalized = trimmed.toLowerCase();
+
+  const allChips = scenario.turns.flatMap((t) => (t.suggestedChips ?? []).map((c) => c.toLowerCase()));
+  if (allChips.includes(normalized)) return false;
+
+  const scenarioText = [
+    scenario.initialComplaint,
+    scenario.patientProfile.pastHistory,
+    scenario.patientProfile.regularMeds,
+    ...scenario.turns.map((t) => `${t.patientInput} ${(t.suggestedChips ?? []).join(' ')}`),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const extractTokens = (s: string) =>
+    (s.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !STOP_WORDS.has(w));
+
+  const scenarioTokens = new Set(extractTokens(scenarioText));
+  const inputTokens = extractTokens(trimmed);
+  if (inputTokens.length === 0) return false;
+
+  const overlapping = inputTokens.filter((t) => scenarioTokens.has(t));
+  if (isOpeningAnswer) {
+    return overlapping.length === 0;
+  }
+
+  const novelClinicalTerms = trimmed
+    .toLowerCase()
+    .match(/\b(?:knee|ankle|sciatica|lumbar|backache|rash|hives|itch|burning urination|dysuria|earache|heartburn|diarrhoea|diarrhea|bloating|constipation|cough|sore throat|stomach|abdomen)\b/g);
+  return Boolean(novelClinicalTerms?.some((term) => !scenarioText.includes(term)));
+}
 
 export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
   onBackToLanding,
@@ -113,9 +163,16 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
   // of clobbering the fresh state.
   const epochRef = useRef(0);
 
+  // Request counter for async live patient-guidance enrichment after review sign-off.
+  const carePlanRequestIdRef = useRef(0);
+
   // Synchronous busy lock: React state updates batch, so two rapid sends can
   // both observe isStreaming === false; the ref closes that window.
   const isBusyRef = useRef(false);
+
+  // Set if the visitor manually types off-script symptoms during a preset scenario
+  // so final differential synthesis reflects the actual conversation rather than static answers.
+  const manualDivergenceRef = useRef(false);
 
   const clearTimer = () => {
     if (autoPlayTimerRef.current) {
@@ -155,7 +212,9 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
   // Initialize a scenario or fresh start
   const initScenario = useCallback((scenarioId: ScenarioConditionId | 'custom') => {
     epochRef.current += 1;
+    carePlanRequestIdRef.current += 1;
     isBusyRef.current = false;
+    manualDivergenceRef.current = false;
     clearTimer();
     setCurrentScenarioId(scenarioId);
     setIsStreaming(false);
@@ -209,7 +268,9 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
   // stay honest ("not provided") instead of falling back to a fictional identity.
   const startCustomWithDetails = useCallback((name: string, age: string, sex: string) => {
     epochRef.current += 1;
+    carePlanRequestIdRef.current += 1;
     isBusyRef.current = false;
+    manualDivergenceRef.current = false;
     clearTimer();
     setIsStreaming(false);
     setIsAutoPlaying(false);
@@ -287,7 +348,8 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
           setIsInterviewComplete(true);
           setIsAutoPlaying(false);
           // Automatically trigger hypothesis generation on finalized report
-          await triggerHypothesisSynthesis(processResult.state.report, currentScenarioId, epoch);
+          const synthesisScenarioId = manualDivergenceRef.current ? 'custom' : currentScenarioId;
+          await triggerHypothesisSynthesis(processResult.state.report, synthesisScenarioId, epoch);
         } else if (keepAutoPlaying && isAutoPlayingRef.current && epochRef.current === epoch) {
           // Schedule next simulation turn with natural thinking cadence
           autoPlayTimerRef.current = window.setTimeout(() => {
@@ -340,7 +402,8 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
       }));
 
       // Automatically generate hypotheses
-      await triggerHypothesisSynthesis(processResult.state.report, currentScenarioId, epoch);
+      const synthesisScenarioId = manualDivergenceRef.current ? 'custom' : currentScenarioId;
+      await triggerHypothesisSynthesis(processResult.state.report, synthesisScenarioId, epoch);
     } catch (err) {
       console.error('[MedGemma Harness] Wrap-up error:', err);
       setIsStreaming(false);
@@ -363,14 +426,29 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
 
     try {
       const activeState = chatStateRef.current;
+      const trimmedText = text.trim();
+      const scenarioForCheck = DEMO_SCENARIOS.find((s) => s.id === currentScenarioId);
+      const isOpeningAnswer = activeState.messages.filter((m) => m.role === 'user').length === 0;
+      if (
+        currentScenarioId !== 'custom' &&
+        !manualDivergenceRef.current &&
+        didManualInputDiverge(trimmedText, scenarioForCheck, isOpeningAnswer)
+      ) {
+        manualDivergenceRef.current = true;
+      }
+      const stateForTurn =
+        manualDivergenceRef.current && isOpeningAnswer
+          ? { ...activeState, presentingComplaint: trimmedText }
+          : activeState;
+
       // Show the patient's message immediately; the engine response replaces
       // this optimistic state with the reconciled transcript.
       const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setChatState({
-        ...activeState,
-        messages: [...activeState.messages, { role: 'user', content: text.trim(), timestamp: now }],
+        ...stateForTurn,
+        messages: [...stateForTurn.messages, { role: 'user', content: trimmedText, timestamp: now }],
       });
-      const processResult = await processPatientMessage(activeState, text.trim());
+      const processResult = await processPatientMessage(stateForTurn, trimmedText);
       if (epochRef.current !== epoch) return; // session changed mid-turn
 
       setChatState(processResult.state);
@@ -385,7 +463,8 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
       if (processResult.interviewComplete) {
         setIsInterviewComplete(true);
         // Automatically trigger hypothesis generation on finalized report
-        await triggerHypothesisSynthesis(processResult.state.report, currentScenarioId, epoch);
+        const synthesisScenarioId = manualDivergenceRef.current ? 'custom' : currentScenarioId;
+        await triggerHypothesisSynthesis(processResult.state.report, synthesisScenarioId, epoch);
       }
     } catch (err) {
       console.error('[MedGemma Harness] User message turn error:', err);
@@ -420,9 +499,18 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
       role: m.role,
       content: m.content,
       timestamp: m.timestamp,
-      variant: m.redFlag ? 'red_flag' : m.offTrackRedirect ? 'warning' : 'normal',
+      variant: m.carePlan
+        ? m.carePlan.pathway === 'emergency_transfer'
+          ? 'red_flag'
+          : 'success'
+        : m.redFlag
+          ? 'red_flag'
+          : m.offTrackRedirect
+            ? 'warning'
+            : 'normal',
       topicTag: m.redirectBadge,
       simulated: simulationConfig ? m.role === 'user' : false,
+      carePlan: m.carePlan,
     };
   });
 
@@ -474,6 +562,109 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
     [chatState.messages],
   );
 
+  // Jump directly to the patient care-plan message (especially on mobile viewports)
+  const handleViewCarePlanInChat = useCallback(() => {
+    setActiveMobileTab('chat');
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.demo-msg--care-plan');
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('demo-msg-flash');
+      void (el as HTMLElement).offsetWidth;
+      el.classList.add('demo-msg-flash');
+      window.setTimeout(() => el.classList.remove('demo-msg-flash'), 2000);
+    });
+  }, []);
+
+  // Deliver condition- & pathway-specific post-approval guidance to the patient chat
+  const handleReviewSubmitted = useCallback(
+    (decision: ClinicianReviewDecision) => {
+      setClinicianReview(decision);
+      setHandoffVisible(false);
+
+      const reqId = ++carePlanRequestIdRef.current;
+      const epoch = epochRef.current;
+      const currentReport = chatStateRef.current.report;
+      const hasRedFlagNow = Boolean(chatStateRef.current.hasRedFlag || blockedReason);
+      const topHypothesis = hypotheses[0];
+      const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      const buildPlanWithUpdate = (isUpdated: boolean) =>
+        buildPatientPathwayGuidance({
+          pathway: decision.actionPathway,
+          decision,
+          topHypothesis,
+          reportMarkdown: currentReport,
+          pastHistoryAndMeds: reportSnapshot.pastHistoryAndMeds,
+          hasRedFlag: hasRedFlagNow,
+          isUpdated,
+        });
+
+      let computedPlan = buildPlanWithUpdate(false);
+      setChatState((prev) => {
+        const hadExistingPlan = prev.messages.some((m) => Boolean(m.carePlan));
+        computedPlan = buildPlanWithUpdate(hadExistingPlan);
+        const filteredMessages = prev.messages.filter((m) => !m.carePlan);
+        return {
+          ...prev,
+          messages: [
+            ...filteredMessages,
+            {
+              role: 'assistant',
+              content: formatCarePlanAsMarkdown(computedPlan),
+              timestamp,
+              carePlan: computedPlan,
+            },
+          ],
+        };
+      });
+
+      if (isLiveMode() && currentReport.trim()) {
+        void (async () => {
+          const liveGuidance = await requestPatientGuidance({
+            pathway: decision.actionPathway,
+            pathwayTitle: pathwayLabel(decision.actionPathway),
+            conditionLabel: computedPlan.conditionLabel,
+            reportMarkdown: currentReport,
+            clinicianNotes: decision.clinicianNotes,
+          });
+          if (
+            !liveGuidance ||
+            carePlanRequestIdRef.current !== reqId ||
+            epochRef.current !== epoch
+          ) {
+            return;
+          }
+          setChatState((prev) => ({
+            ...prev,
+            messages: prev.messages.map((m) => {
+              if (!m.carePlan) return m;
+              const merged = {
+                ...m.carePlan,
+                headline: liveGuidance.headline,
+                nextStep: liveGuidance.nextStep,
+                howToPrepare: liveGuidance.howToPrepare,
+                whatToBring: liveGuidance.whatToBring,
+                safetyNetting: liveGuidance.safetyNetting,
+              };
+              return {
+                ...m,
+                content: formatCarePlanAsMarkdown(merged),
+                carePlan: merged,
+              };
+            }),
+          }));
+        })();
+      }
+    },
+    [hypotheses, reportSnapshot.pastHistoryAndMeds, blockedReason],
+  );
+
+  const handleResetReview = useCallback(() => {
+    carePlanRequestIdRef.current += 1;
+    setClinicianReview(null);
+  }, []);
+
   // A citation click jumps to the source message and flashes it.
   const handleCitationClick = useCallback((transcriptIndex: number) => {
     setActiveMobileTab('chat');
@@ -491,7 +682,7 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
   // Active suggestion chips
   const activeScenario = DEMO_SCENARIOS.find((s) => s.id === currentScenarioId);
   const currentTurnChips =
-    currentScenarioId === 'custom'
+    currentScenarioId === 'custom' || manualDivergenceRef.current
       ? !chatState.presentingComplaint
         ? CUSTOM_STARTER_CHIPS
         : undefined
@@ -560,6 +751,9 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
               onSendMessage={handleUserSendMessage}
               disabled={isStreaming || awaitingPatientDetails}
               isInterviewComplete={isInterviewComplete}
+              approvedPathwayLabel={
+                clinicianReview ? pathwayLabel(clinicianReview.actionPathway) : undefined
+              }
               suggestedChips={currentTurnChips}
               canConclude={canConcludeEarly}
               concludeHint={concludeHint}
@@ -584,22 +778,18 @@ export const MedGemmaDemoPage: React.FC<MedGemmaDemoPageProps> = ({
             hypotheses={hypotheses}
             isInterviewComplete={isInterviewComplete}
             isSynthesizingHypotheses={isSynthesizingHypotheses}
+            hasRedFlag={Boolean(chatState.hasRedFlag || blockedReason)}
             blockedReason={blockedReason}
-            onReviewSubmitted={(decision) => {
-              setClinicianReview(decision);
-              // Open survey automatically shortly after submission so the user can rate their experience
-              window.setTimeout(() => {
-                setIsSurveyOpen(true);
-              }, 850);
-            }}
+            onReviewSubmitted={handleReviewSubmitted}
             existingReview={clinicianReview}
-            onResetReview={() => setClinicianReview(null)}
+            onResetReview={handleResetReview}
             onConcludeEarly={canConcludeEarly ? handleConcludeEarly : undefined}
             citationSources={citationSources}
             onCitationClick={handleCitationClick}
             reviewOpenSignal={reviewOpenRequests}
             onOpenSurvey={() => setIsSurveyOpen(true)}
             hasSurveySubmitted={hasSurveySubmitted}
+            onViewInChat={handleViewCarePlanInChat}
           />
         </section>
       </div>

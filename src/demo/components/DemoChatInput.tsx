@@ -5,6 +5,7 @@ interface DemoChatInputProps {
   onSendMessage: (message: string) => void;
   disabled: boolean;
   isInterviewComplete: boolean;
+  approvedPathwayLabel?: string;
   suggestedChips?: string[];
   canConclude?: boolean;
   /** Shown (button disabled) when the intake gate blocks an early wrap-up. */
@@ -16,6 +17,7 @@ export const DemoChatInput: React.FC<DemoChatInputProps> = ({
   onSendMessage,
   disabled,
   isInterviewComplete,
+  approvedPathwayLabel,
   suggestedChips,
   canConclude = false,
   concludeHint,
@@ -45,7 +47,11 @@ export const DemoChatInput: React.FC<DemoChatInputProps> = ({
     return (
       <div className="demo-input-concluded">
         <div className="demo-input-concluded__content">
-          <span>Interview concluded. The review is ready.</span>
+          <span>
+            {approvedPathwayLabel
+              ? `Pathway approved (${approvedPathwayLabel}). Patient guidance delivered above.`
+              : 'Interview concluded. The review is ready.'}
+          </span>
         </div>
       </div>
     );

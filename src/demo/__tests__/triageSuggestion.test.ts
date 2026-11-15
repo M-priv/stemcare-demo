@@ -72,3 +72,36 @@ describe('extractCitedSummary', () => {
     expect(extractCitedSummary('## Red Flags\nNone')).toBe('');
   });
 });
+
+describe('suggestTriage — negation & safety-net tail protection', () => {
+  const baseHyp = (recommendedAction: string, condition = 'Acute Viral Illness'): DifferentialHypothesis => ({
+    id: 'hyp-1',
+    condition,
+    probability: 0.72,
+    confidenceBucket: 'medium',
+    keyFindings: ['Mild sore throat'],
+    recommendedAction,
+    guidelineRef: 'Clinician review',
+  });
+
+  it('does NOT escalate negated urgency phrases to urgent_same_day or emergency_transfer', () => {
+    const s1 = suggestTriage(baseHyp('No urgent features identified; routine GP review.'), false);
+    expect(s1.pathway).toBe('routine_gp');
+
+    const s2 = suggestTriage(baseHyp('Not an emergency; manage conservatively with GP follow-up.'), false);
+    expect(s2.pathway).toBe('routine_gp');
+  });
+
+  it('does NOT let conditional safety-netting tails ("seek urgent care if worse") inflate routine triage', () => {
+    const s = suggestTriage(
+      baseHyp('Routine GP appointment within 1-2 weeks. Safety-net: seek urgent review if symptoms worsen.'),
+      false,
+    );
+    expect(s.pathway).toBe('routine_gp');
+  });
+
+  it('always recommends emergency_transfer when hasRedFlag is true regardless of hypothesis', () => {
+    const s = suggestTriage(undefined, true);
+    expect(s.pathway).toBe('emergency_transfer');
+  });
+});

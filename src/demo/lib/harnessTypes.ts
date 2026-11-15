@@ -6,6 +6,8 @@
  * escalation message without sniffing message text.
  */
 
+import type { PatientCarePlan } from '../types';
+
 export interface MedGemmaChatMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -16,6 +18,8 @@ export interface MedGemmaChatMessage {
   offTrackRedirect?: boolean;
   /** Subtle focus pill text displayed below redirected assistant messages. */
   redirectBadge?: string;
+  /** Structured care-plan payload sent to the patient after clinician sign-off. */
+  carePlan?: PatientCarePlan;
 }
 
 export type InterviewTopic =

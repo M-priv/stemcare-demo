@@ -242,4 +242,36 @@ describe('offTrackDetector — strict clinical whitelist & format validation', (
       }
     }
   });
+
+  it('accepts GI symptoms, urinary symptoms, and systemic aches as on_track rather than off-track', () => {
+    const giCases: Array<{ msg: string; topic: typeof INTERVIEW_TOPICS[number] }> = [
+      { msg: 'I vomited twice this morning', topic: 'hydration_tolerance_if_gi' },
+      { msg: 'Heartburn and bloating after meals', topic: 'associated_symptoms_core' },
+      { msg: 'Body aches and tiredness all day', topic: 'associated_symptoms_core' },
+      { msg: 'Burning urination since yesterday', topic: 'branch_discriminators' },
+    ];
+
+    for (const c of giCases) {
+      const res = evaluatePatientInputRelevance(c.msg, {
+        ...baseContext,
+        activeTopic: c.topic,
+      });
+      expect(res.status).toBe('on_track');
+    }
+  });
+
+  it('recognizes common medication names and captures travel history under exposure_context', () => {
+    const medsFindings = extractOpportunisticFindings(
+      'I take metformin and ramipril every morning',
+      'chief_complaint_onset_timeline',
+    );
+    expect(medsFindings.some((f) => f.topic === 'regular_meds')).toBe(true);
+
+    const travelFindings = extractOpportunisticFindings(
+      'I returned from Kenya four days ago',
+      'chief_complaint_onset_timeline',
+    );
+    expect(travelFindings.some((f) => f.topic === 'exposure_context')).toBe(true);
+    expect(travelFindings.some((f) => f.topic === 'family_social')).toBe(false);
+  });
 });

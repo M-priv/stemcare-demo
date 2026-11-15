@@ -41,7 +41,8 @@ import {
 import { evaluateAssistiveOnlyGuardrails } from './assistiveOnlyGuardrails';
 import { isLiveMode, requestInterviewerTurn, requestReportUpdate } from './demoApi';
 import { detectRedFlags } from './redFlagDetector';
-import { evaluatePatientInputRelevance } from './offTrackDetector';
+import { evaluatePatientInputRelevance, extractOpportunisticFindings } from './offTrackDetector';
+import { stripNegatedClauses } from './clinicalTextParser';
 
 // Canonical protocol phrase (kept identical to production for parity; the
 // trailing control marker is stripped before anything is shown to a visitor).
@@ -124,7 +125,9 @@ interview.
    Pertinent Negatives only.
 7. ASSISTIVE ONLY — Document findings only. Never assert a diagnosis, never
    add assessment conclusions, and never include management or prescribing
-   directives.
+   directives. Record historical patient-reported medication changes factually
+   in third-person past tense (e.g., "Patient stopped taking..." or "Took
+   ibuprofen 400mg..."), never imperative commands like "Start 500mg".
 8. BREVITY — Every line earns its place: no filler, no pleasantries.
 9. CITATIONS — The transcript lines in <interview_transcript> are numbered
    ([1], [2], …). After each documented finding, append the marker [[n]]
@@ -538,9 +541,26 @@ export async function processPatientMessage(
 
   // 1-based transcript index of the patient message just appended — the
   // deterministic report's [[n]] citation points here.
-  const updatedPolicy = wrapUpRefused
+  let updatedPolicy = wrapUpRefused
     ? currentPolicy
     : applyUserAnswerToPolicy(currentPolicy, lastTopic, userMessage, answerMessageIndex);
+
+  if (!wrapUpRefused && !isForceWrapUp && userMessage.trim()) {
+    const isPreSeededOpeningTurn = !currentPolicy.lastSelectedTopic && Boolean(state.presentingComplaint);
+    const volunteered = extractOpportunisticFindings(
+      userMessage,
+      currentPolicy.lastSelectedTopic ? lastTopic : undefined,
+      { includeClinicalDetails: isPreSeededOpeningTurn },
+    );
+    for (const finding of volunteered) {
+      updatedPolicy = applyOpportunisticFindingToPolicy(
+        updatedPolicy,
+        finding.topic,
+        finding.text,
+        answerMessageIndex,
+      );
+    }
+  }
 
   // 3.5 Selection, coverage, termination
   const selection = selectInterviewTopic(updatedPolicy, state.presentingComplaint, userMessage);
@@ -667,7 +687,8 @@ const HPI_TOPIC_ROWS: Array<{ row: string; topics: InterviewTopic[] }> = [
 const NEGATION_HEADED = /^(?:no|none|not|never|nah|nope|denies|don'?t|do not|nothing)\b/i;
 
 function isNegativeScreeningAnswer(text: string): boolean {
-  return NEGATION_HEADED.test(text.trim());
+  const trimmed = text.trim();
+  return NEGATION_HEADED.test(trimmed) || stripNegatedClauses(trimmed).length === 0;
 }
 
 export function buildDeterministicReport(options: {
@@ -700,6 +721,24 @@ export function buildDeterministicReport(options: {
     return `- **${row}**: ${parts.join('; ')}`;
   };
 
+  // Claim specific History and HPI rows before catch-all ROS/screening buckets
+  // so an opportunistic capture (e.g., medications or allergies volunteered
+  // during a screening question) always renders in its canonical History field
+  // rather than being shadowed by an earlier catch-all topic in `seen`.
+  const historyBullets = [
+    renderRow('Conditions', ['pmh']),
+    renderRow('Medications', ['regular_meds']),
+    renderRow('Allergies', ['allergies']),
+    renderRow('Family/Social', ['family_social', 'exposure_context']),
+  ].filter((b): b is string => Boolean(b));
+
+  const specificHpiBullets = [
+    renderRow('Onset & Duration', ['chief_complaint_onset_timeline']),
+    renderRow('Severity', ['chief_complaint_severity_impact']),
+    renderRow('Modifying Factors', ['progression_modifiers']),
+    renderRow('Interventions Tried', ['self_care_and_response']),
+  ];
+
   // Safety-screen answers split by polarity: denials belong under Pertinent
   // Negatives; positive findings are symptoms and belong under Associated
   // Symptoms — never "Reports: …" under a Negatives heading.
@@ -725,21 +764,11 @@ export function buildDeterministicReport(options: {
   }
 
   const hpiBullets = [
-    renderRow('Onset & Duration', ['chief_complaint_onset_timeline']),
-    renderRow('Severity', ['chief_complaint_severity_impact']),
-    renderRow('Modifying Factors', ['progression_modifiers']),
-    renderRow('Interventions Tried', ['self_care_and_response']),
+    ...specificHpiBullets,
     associatedEntries.length > 0
       ? `- **Associated Symptoms**: ${associatedEntries.map(entryText).join('; ')}`
       : null,
     pertinentNegatives.length > 0 ? `- **Pertinent Negatives**: ${pertinentNegatives.join('; ')}` : null,
-  ].filter((b): b is string => Boolean(b));
-
-  const historyBullets = [
-    renderRow('Conditions', ['pmh']),
-    renderRow('Medications', ['regular_meds']),
-    renderRow('Allergies', ['allergies']),
-    renderRow('Family/Social', ['family_social', 'exposure_context']),
   ].filter((b): b is string => Boolean(b));
 
   const patientLine = `**Patient:** ${options.patientName || 'Not provided'}${options.patientMeta ? ` (${options.patientMeta})` : ''}`;

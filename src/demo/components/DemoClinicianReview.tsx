@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
 import type { DifferentialHypothesis, ClinicianReviewDecision } from '../types';
 import { suggestTriage, pathwayLabel, type ActionPathway } from '../lib/triageSuggestion';
+import {
+  buildClinicianNextSteps,
+  buildPatientPathwayGuidance,
+} from '../lib/pathwayGuidance';
 import { renderReportMarkdownToSafeHtml, type ReportCitationSource } from '../lib/markdown';
 import { extractCitedSummary, extractReportSummaryText } from '../lib/medgemmaEngine';
 
 interface DemoClinicianReviewProps {
   hypotheses: DifferentialHypothesis[];
   isInterviewComplete: boolean;
+  hasRedFlag?: boolean;
   onReviewSubmitted: (decision: ClinicianReviewDecision) => void;
   existingReview: ClinicianReviewDecision | null;
   onResetReview: () => void;
@@ -15,10 +20,13 @@ interface DemoClinicianReviewProps {
   reviewMeta?: string;
   /** Compiled briefing markdown; its cited HPI lines form the review summary. */
   reportMarkdown?: string;
+  /** Structured history, medication, and allergy lines from the report snapshot. */
+  pastHistoryAndMeds?: string[];
   citationSources?: ReportCitationSource[];
   onCitationClick?: (transcriptIndex: number) => void;
   onOpenSurvey?: () => void;
   hasSurveySubmitted?: boolean;
+  onViewInChat?: () => void;
 }
 
 const DISPOSITIONS: Array<{ id: ActionPathway; label: string; desc: string }> = [
@@ -32,26 +40,54 @@ const DISPOSITIONS: Array<{ id: ActionPathway; label: string; desc: string }> = 
 export const DemoClinicianReview: React.FC<DemoClinicianReviewProps> = ({
   hypotheses,
   isInterviewComplete,
+  hasRedFlag: hasRedFlagProp = false,
   onReviewSubmitted,
   existingReview,
   onResetReview,
   patientName,
   reportMarkdown,
+  pastHistoryAndMeds,
   citationSources,
   onCitationClick,
   reviewMeta,
   onOpenSurvey,
   hasSurveySubmitted,
+  onViewInChat,
 }) => {
   const [mode, setMode] = useState<'conclude' | 'edit'>('conclude');
   const [editedPathway, setEditedPathway] = useState<ActionPathway | null>(null);
   const [clinicianNotes, setClinicianNotes] = useState('');
 
   const topHypothesis = hypotheses[0];
-  const hasRedFlag = hypotheses.length === 0;
+  const hasRedFlag = Boolean(hasRedFlagProp);
   const suggestion = suggestTriage(topHypothesis, hasRedFlag);
   const finalPathway: ActionPathway = mode === 'edit' && editedPathway ? editedPathway : suggestion.pathway;
   const isModified = finalPathway !== suggestion.pathway;
+
+  const nextStepsGuidance = React.useMemo(
+    () =>
+      buildClinicianNextSteps({
+        pathway: finalPathway,
+        topHypothesis,
+        reportMarkdown,
+        pastHistoryAndMeds,
+        hasRedFlag,
+      }),
+    [finalPathway, topHypothesis, reportMarkdown, pastHistoryAndMeds, hasRedFlag],
+  );
+
+  const signedCarePlanPreview = React.useMemo(() => {
+    if (!existingReview) return null;
+    return buildPatientPathwayGuidance({
+      pathway: existingReview.actionPathway,
+      decision: existingReview,
+      topHypothesis,
+      reportMarkdown,
+      pastHistoryAndMeds,
+      hasRedFlag,
+      isUpdated: existingReview.decision === 'modify',
+    });
+  }, [existingReview, topHypothesis, reportMarkdown, pastHistoryAndMeds, hasRedFlag]);
 
   const summaryHtml = React.useMemo(() => {
     const hpi = extractCitedSummary(reportMarkdown || '');
@@ -75,7 +111,7 @@ export const DemoClinicianReview: React.FC<DemoClinicianReviewProps> = ({
   const sign = () => {
     onReviewSubmitted({
       decision: isModified ? 'modify' : 'approve',
-      selectedHypothesisId: topHypothesis?.id || 'emergency_red_flag',
+      selectedHypothesisId: topHypothesis?.id || (hasRedFlag ? 'emergency_red_flag' : 'manual_review'),
       actionPathway: finalPathway,
       clinicianNotes: clinicianNotes.trim() || undefined,
       signedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -110,6 +146,29 @@ export const DemoClinicianReview: React.FC<DemoClinicianReviewProps> = ({
               <div className="demo-review-signed__row">
                 <span className="demo-review-signed__label">Notes:</span>
                 <span className="demo-review-signed__val">{existingReview.clinicianNotes}</span>
+              </div>
+            )}
+
+            {signedCarePlanPreview && (
+              <div className="demo-review-signed__patient-sync">
+                <div className="demo-review-signed__sync-head">
+                  <span className="demo-review-signed__label">Sent to patient chat</span>
+                  {onViewInChat && (
+                    <button
+                      type="button"
+                      className="demo-review-signed__chat-link"
+                      onClick={onViewInChat}
+                    >
+                      <span>View in chat</span>
+                    </button>
+                  )}
+                </div>
+                <p className="demo-review-signed__sync-summary">{signedCarePlanPreview.nextStep}</p>
+                <div className="demo-review-signed__sync-meta">
+                  <span>{signedCarePlanPreview.howToPrepare.length} prep steps</span>
+                  <span>{signedCarePlanPreview.whatToBring.length} items to bring</span>
+                  <span>{signedCarePlanPreview.safetyNetting.length} safety checks</span>
+                </div>
               </div>
             )}
 
@@ -204,6 +263,33 @@ export const DemoClinicianReview: React.FC<DemoClinicianReviewProps> = ({
             Edited; suggested {pathwayLabel(suggestion.pathway)}.
           </p>
         )}
+
+        <div className="demo-review-next-steps" aria-label="Suggested clinical next steps">
+          <div className="demo-review-next-steps__header">
+            <span className="demo-review-next-steps__label">Suggested next steps</span>
+            <span className="demo-review-next-steps__context">
+              Based on pre-consultation findings
+            </span>
+          </div>
+
+          {nextStepsGuidance.drivers.length > 0 && (
+            <div className="demo-review-drivers">
+              {nextStepsGuidance.drivers.map((driver) => (
+                <span key={driver} className="demo-review-drivers__pill">
+                  {driver}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <ol className="demo-review-next-steps__list">
+            {nextStepsGuidance.steps.map((step) => (
+              <li key={step} className="demo-review-next-steps__item">
+                {step}
+              </li>
+            ))}
+          </ol>
+        </div>
 
         <div className="demo-review-conclusion__actions">
           <button type="button" className="demo-authorize-btn" onClick={sign}>

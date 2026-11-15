@@ -116,3 +116,43 @@ export async function requestDifferentials(reportMarkdown: string): Promise<Diff
       typeof h.recommendedAction === 'string',
   );
 }
+
+export interface PatientGuidanceLiveResult {
+  headline: string;
+  nextStep: string;
+  howToPrepare: string[];
+  whatToBring: string[];
+  safetyNetting: string[];
+}
+
+function isNonEmptyStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((item) => typeof item === 'string' && item.trim().length > 0)
+  );
+}
+
+export async function requestPatientGuidance(request: {
+  pathway: string;
+  pathwayTitle: string;
+  conditionLabel?: string;
+  reportMarkdown: string;
+  clinicianNotes?: string;
+}): Promise<PatientGuidanceLiveResult | null> {
+  const data = await callDemoApi<{ guidance?: PatientGuidanceLiveResult }>('patient_guidance', request);
+  const g = data?.guidance;
+  if (
+    !g ||
+    typeof g.headline !== 'string' ||
+    !g.headline.trim() ||
+    typeof g.nextStep !== 'string' ||
+    !g.nextStep.trim() ||
+    !isNonEmptyStringArray(g.howToPrepare) ||
+    !isNonEmptyStringArray(g.whatToBring) ||
+    !isNonEmptyStringArray(g.safetyNetting)
+  ) {
+    return null;
+  }
+  return g;
+}

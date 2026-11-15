@@ -282,4 +282,33 @@ describe('medgemmaChatService — off-track & clinical alignment redirection', (
     expect(patientQuestion.assistantReply.content.toLowerCase()).toContain('when did your symptoms');
     expect(patientQuestion.state.interviewPolicy?.lastSelectedTopic).toBe('chief_complaint_onset_timeline');
   });
+
+  it('classifies mid-sentence denials like "I do not have any chest pain" under Pertinent Negatives, not Associated Symptoms', async () => {
+    let state = initializeChatSession('', 'Guest Patient');
+    state = (await processPatientMessage(state, 'Persistent dry cough with mild breathlessness for a week')).state;
+    // After breathlessness triggers breathing_chest_red_flags or onset, walk until breathing_chest_red_flags is answered with a mid-sentence denial
+    for (let i = 0; i < 4; i++) {
+      const topic = state.interviewPolicy?.lastSelectedTopic;
+      if (topic === 'breathing_chest_red_flags') {
+        state = (await processPatientMessage(state, 'I do not have any chest pain and haven\'t noticed wheezing')).state;
+        break;
+      }
+      const reply = topic === 'chief_complaint_onset_timeline' ? 'Started a week ago' : 'Around 5 out of 10';
+      state = (await processPatientMessage(state, reply)).state;
+    }
+
+    expect(state.report).toContain('**Pertinent Negatives**: I do not have any chest pain');
+    expect(state.report).not.toContain('**Associated Symptoms**: I do not have any chest pain');
+  });
+
+  it('captures pre-seeded opening Turn 1 volunteered details without requiring repeat elicitation', async () => {
+    const complaint = 'Sore throat for 3 days, no regular medications, allergic to penicillin';
+    const state = initializeChatSession(complaint, 'Guest Patient');
+    const afterFirstTurn = (
+      await processPatientMessage(state, 'Sore throat started 3 days ago, I have no regular medications and am allergic to penicillin')
+    ).state;
+
+    expect(afterFirstTurn.report).toMatch(/\*\*Medications\*\*:.*regular medications/i);
+    expect(afterFirstTurn.report).toMatch(/\*\*Allergies\*\*:.*penicillin/i);
+  });
 });

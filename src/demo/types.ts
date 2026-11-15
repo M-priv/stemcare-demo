@@ -9,6 +9,21 @@ export type DemoRole = 'user' | 'assistant' | 'system';
 
 export type DemoMessageVariant = 'normal' | 'red_flag' | 'warning' | 'success';
 
+export interface PatientCarePlan {
+  pathway: ClinicianReviewDecision['actionPathway'];
+  pathwayLabel: string;
+  clinicianName: string;
+  signedAt: string;
+  isUpdated?: boolean;
+  conditionLabel: string;
+  headline: string;
+  nextStep: string;
+  howToPrepare: string[];
+  whatToBring: string[];
+  safetyNetting: string[];
+  clinicianNote?: string;
+}
+
 export interface DemoChatMessage {
   id: string;
   role: DemoRole;
@@ -18,6 +33,7 @@ export interface DemoChatMessage {
   variant?: DemoMessageVariant;
   redFlagReason?: string;
   topicTag?: string;
+  carePlan?: PatientCarePlan;
 }
 
 export type ScenarioConditionId = 

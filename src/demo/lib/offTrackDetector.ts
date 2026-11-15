@@ -68,7 +68,7 @@ export const MAX_CLINICAL_REFOCUSES_PER_SESSION = 2;
 // =============================================================================
 
 const SYMPTOM_OR_BODY_SIGNAL =
-  /\b(?:pain|ache|aching|hurt|hurts|hurting|sore|fever|temperature|cough|coughing|rash|itch|itching|dizzy|dizziness|lightheaded|nausea|nauseous|vomit|vomiting|threw up|throw up|diarrh(?:ea|oea)|headache|migraine|bleed|bleeding|swell|swelling|swollen|cramp|cramps|burn|burning|numb|numbness|tingl(?:e|ing)|stiff|stiffness|weak|weakness|fatigue|tired|exhausted|breath|breathing|breathless|shortness|wheez(?:e|ing)|tightness|chest|stomach|tummy|abdomen|abdominal|head|throat|ear|eye|eyes|back|knee|leg|arm|foot|hand|skin|neck|heart|racing|palpitation|lung|urine|urinary|bowel|stool|chills|shiver(?:ing)?|sweat(?:ing)?|shake|shaking|tremor|twitch(?:ing)?|faint(?:ing)?|vision|blurry|flashing|zigzag|blind spot|photophobia|agitat(?:ed|ion)|restless|confus(?:ed|ion)|symptom|symptoms|unwell|sick|ill)\b/i;
+  /\b(?:pain|pains|ache|aches|aching|hurt|hurts|hurting|sore|fever|fevers|temperature|cough|coughing|rash|hives|itch|itching|dizzy|dizziness|lightheaded|nausea|nauseous|vomit|vomiting|vomited|threw up|throw up|diarrh(?:ea|oea)|heartburn|indigestion|reflux|bloating|constipation|congestion|nose|earache|headache|headaches|migraine|bleed|bleeding|swell|swelling|swollen|cramp|cramps|burn|burning|numb|numbness|tingl(?:e|ing)|stiff|stiffness|weak|weakness|fatigue|tired|exhausted|breath|breathing|breathless|breathlessness|shortness|wheez(?:e|ing)|tightness|chest|stomach|tummy|abdomen|abdominal|head|throat|ear|ears|eye|eyes|back|knee|leg|arm|foot|hand|skin|neck|heart|racing|palpitation|palpitations|lung|urine|urinary|dysuria|bowel|stool|chills|rigors?|shiver(?:ing)?|sweat(?:ing)?|sweats|shake|shaking|tremor|twitch(?:ing)?|faint|fainted|fainting|vision|blur|blurred|blurry|flashing|zigzag|spots|blind spot|photophobia|agitat(?:ed|ion)|restless|confus(?:ed|ion)|symptom|symptoms|unwell|sick|ill)\b/i;
 
 const TEMPORAL_OR_ONSET_SIGNAL =
   /\b(?:ago|since|start|started|began|begin|onset|yesterday|today|tonight|morning|evening|night|hour|hours|day|days|week|weeks|month|months|year|years|sudden|suddenly|gradual|gradually|slowly|quickly|duration|how long|last|past|recent|recently|earlier|before|after|while|constant|intermittent)\b/i;
@@ -80,7 +80,7 @@ const HISTORY_PMH_SIGNAL =
   /\b(?:asthma|diabet(?:es|ic)|hypertension|high blood pressure|thyroid|epileps(?:y|ies)|migraines|anxiety|depression|arthritis|eczema|psoriasis|copd|heart condition|heart disease|kidney|liver|cancer|stroke|medical condition|medical conditions|long-term condition|chronic condition|diagnosed with|diagnosis of|history of|previous surgery|surgery|operation|hospitali[sz]ed|i have\s+(?:type\s+\d|asthma|diabetes|hypertension|eczema|arthritis|epilepsy))\b/i;
 
 const HISTORY_MEDS_SIGNAL =
-  /\b(?:medication|medications|medicine|medicines|tablet|tablets|pill|pills|capsule|inhaler|spray|insulin|prescription|prescribed|supplement|supplements|vitamin|vitamins|\d+\s*(?:mg|mcg|ml|g)|daily|every\s+(?:morning|night|day|evening)|omeprazole|metformin|lisinopril|ramipril|atorvastatin|statin|sertraline|fluoxetine|citalopram|ssri|antidepressant|levothyroxine|salbutamol|amlodipine|warfarin|apixaban|bisoprolol|amoxicillin|paracetamol|ibuprofen|aspirin|naproxen|codeine|i\s+(?:take|am on|'m on|am taking|'m taking))\b/i;
+  /\b(?:medication|medications|medicine|medicines|tablet|tablets|pill|pills|capsule|inhaler|spray|insulin|prescription|prescribed|supplement|supplements|vitamin|vitamins|\d+\s*(?:mg|mcg|ml|g)|daily|every\s+(?:morning|night|day|evening)|omeprazole|metformin|lisinopril|ramipril|atorvastatin|statin|sertraline|fluoxetine|citalopram|ssri|antidepressant|tramadol|dextromethorphan|microgynon|contraceptive|malarone|atovaquone|proguanil|levothyroxine|salbutamol|amlodipine|warfarin|apixaban|bisoprolol|amoxicillin|paracetamol|ibuprofen|aspirin|naproxen|codeine|i\s+(?:take|am on|'m on|am taking|'m taking))\b/i;
 
 const HISTORY_ALLERGY_SIGNAL =
   /\b(?:allerg(?:y|ies|ic)|anaphylax(?:is|tic)|intoleran(?:ce|t)|penicillin|amoxicillin|latex|peanut|nuts|shellfish|sulfa|hay\s*fever|nkda|nka|hives|reactions?\s+to\s+(?:med|drug|antibiotic))\b/i;
@@ -92,7 +92,7 @@ const SELF_CARE_REMEDY_SIGNAL =
   /\b(?:tried|remedy|remedies|home remedy|cough syrup|lozenge|ice pack|heat pad|heating pad|hot drink|warm drink|tea|rested|bandag(?:e|ed)|stretch(?:ed|ing)?|paracetamol|ibuprofen|over-the-counter)\b/i;
 
 const EXPOSURE_SIGNAL =
-  /\b(?:travel|traveled|travelled|trip|abroad|overseas|flight|holiday|vacation|country|safari|mosquito|tick|sick contact|exposed|exposure|ill at home|colleague|office|school)\b/i;
+  /\b(?:travel|traveled|travelled|trip|abroad|overseas|flight|flew\s+(?:back|from|home)|returned\s+from|holiday|vacation|country|safari|mosquito|tick|sick contact|exposed|exposure|ill at home|colleague|office|school)\b/i;
 
 const UNCERTAINTY_SIGNAL =
   /\b(?:not sure|unsure|don'?t know|do not know|hard to (?:say|tell)|can(?:not|'t) remember)\b/i;
@@ -237,7 +237,7 @@ function isResponsiveToActiveTopic(text: string, topic: InterviewTopic): boolean
       case 'branch_discriminators':
         return SYMPTOM_OR_BODY_SIGNAL.test(text);
       case 'hydration_tolerance_if_gi':
-        return /\b(?:fluid|fluids|water|drink|keep|down|vomit|vomiting|threw up|throw up|nausea|diarrh|stool|bowel|eat|food|appetite|stomach|thirst|urine)\b/i.test(
+        return /\b(?:fluid|fluids|water|drink|keep|down|vomit|vomiting|vomited|threw up|throw up|nausea|diarrh|stool|bowel|eat|food|appetite|stomach|heartburn|reflux|bloating|constipation|thirst|urine)\b/i.test(
           text,
         );
       case 'self_care_and_response':
@@ -280,6 +280,7 @@ function isResponsiveToActiveTopic(text: string, topic: InterviewTopic): boolean
 export function extractOpportunisticFindings(
   text: string,
   activeTopic?: InterviewTopic,
+  options?: { includeClinicalDetails?: boolean },
 ): OpportunisticFinding[] {
   const clauses = text
     .split(/(?:[,;.]|\band\b|\bbut\b|\balso\b)+/i)
@@ -296,6 +297,10 @@ export function extractOpportunisticFindings(
     captured.set(topic, list);
   };
 
+  const allowClinicalDetails =
+    Boolean(options?.includeClinicalDetails) ||
+    Boolean(activeTopic && HISTORY_TOPICS.has(activeTopic));
+
   for (const clause of candidates) {
     if (HISTORY_ALLERGY_SIGNAL.test(clause)) {
       addMatch('allergies', clause);
@@ -305,9 +310,10 @@ export function extractOpportunisticFindings(
       addMatch('family_social', clause);
     } else if (HISTORY_PMH_SIGNAL.test(clause)) {
       addMatch('pmh', clause);
+    } else if (EXPOSURE_SIGNAL.test(clause)) {
+      addMatch('exposure_context', clause);
     } else if (
-      activeTopic &&
-      HISTORY_TOPICS.has(activeTopic) &&
+      allowClinicalDetails &&
       (TEMPORAL_OR_ONSET_SIGNAL.test(clause) || SEVERITY_OR_MODIFIER_SIGNAL.test(clause) || SYMPTOM_OR_BODY_SIGNAL.test(clause))
     ) {
       if (TEMPORAL_OR_ONSET_SIGNAL.test(clause)) {

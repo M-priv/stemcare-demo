@@ -1002,6 +1002,158 @@ p {
   color: #fbbf24;
 }
 
+/* Post-approval patient care-plan message (Apple HIG glassmorphism + hairlines) */
+.demo-msg--care-plan .demo-msg__bubble {
+  background: rgba(45, 106, 79, 0.055);
+  border: 1px solid rgba(45, 106, 79, 0.18);
+  border-radius: 24px 24px 24px 8px;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 28px rgba(45, 106, 79, 0.06);
+  padding: 1.15rem 1.3rem;
+}
+
+:root[data-theme="dark"] .demo-msg--care-plan .demo-msg__bubble {
+  background: rgba(61, 163, 116, 0.09);
+  border-color: rgba(61, 163, 116, 0.24);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.24);
+}
+
+.demo-msg--care-plan-emergency .demo-msg__bubble {
+  background: rgba(220, 38, 38, 0.055);
+  border-color: rgba(220, 38, 38, 0.22);
+  box-shadow: 0 10px 28px rgba(220, 38, 38, 0.07);
+}
+
+:root[data-theme="dark"] .demo-msg--care-plan-emergency .demo-msg__bubble {
+  background: rgba(220, 38, 38, 0.11);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.demo-msg__care-plan-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.55rem;
+  border-radius: 9999px;
+  background: rgba(45, 106, 79, 0.12);
+  color: var(--brand-cyan);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+:root[data-theme="dark"] .demo-msg__care-plan-status {
+  background: rgba(61, 163, 116, 0.18);
+  color: var(--mint);
+}
+
+.demo-msg__care-plan-status--urgent {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+:root[data-theme="dark"] .demo-msg__care-plan-status--urgent {
+  background: rgba(248, 113, 113, 0.18);
+  color: #fca5a5;
+}
+
+.demo-msg__care-plan {
+  display: flex;
+  flex-direction: column;
+}
+
+.demo-msg__care-plan-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.demo-msg__care-plan-pathway {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.demo-msg__care-plan-signer {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.demo-msg__care-plan-lead {
+  margin: 0 0 0.35rem;
+  font-size: 0.89rem;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.demo-msg__care-plan-next {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.demo-msg__care-plan-section {
+  margin-top: 0.8rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.demo-msg__care-plan-heading {
+  margin: 0 0 0.4rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--brand-cyan);
+}
+
+:root[data-theme="dark"] .demo-msg__care-plan-heading {
+  color: var(--mint);
+}
+
+.demo-msg__care-plan-section--safety .demo-msg__care-plan-heading {
+  color: #b45309;
+}
+
+:root[data-theme="dark"] .demo-msg__care-plan-section--safety .demo-msg__care-plan-heading {
+  color: #fbbf24;
+}
+
+.demo-msg--care-plan-emergency .demo-msg__care-plan-section--safety .demo-msg__care-plan-heading {
+  color: #b91c1c;
+}
+
+:root[data-theme="dark"] .demo-msg--care-plan-emergency .demo-msg__care-plan-section--safety .demo-msg__care-plan-heading {
+  color: #f87171;
+}
+
+.demo-msg__care-plan-list {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.demo-msg__care-plan-note {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
 .demo-msg__prose {
   font-size: 0.9rem;
   line-height: 1.55;
@@ -1891,6 +2043,62 @@ p {
   border-color: var(--line-strong);
 }
 
+.demo-review-signed__patient-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.demo-review-signed__sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.demo-review-signed__chat-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(45, 106, 79, 0.22);
+  background: rgba(45, 106, 79, 0.08);
+  color: var(--brand-cyan);
+  font-size: 0.72rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.demo-review-signed__chat-link:hover {
+  background: rgba(45, 106, 79, 0.14);
+  border-color: rgba(45, 106, 79, 0.35);
+}
+
+:root[data-theme="dark"] .demo-review-signed__chat-link {
+  color: var(--mint);
+  border-color: rgba(61, 163, 116, 0.28);
+  background: rgba(61, 163, 116, 0.12);
+}
+
+.demo-review-signed__sync-summary {
+  margin: 0;
+  font-size: 0.81rem;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.demo-review-signed__sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.85rem;
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
 /* ─── Responsive Media Queries ─────────────────────────────────────────────── */
 
 @media (max-width: 1024px) {
@@ -2722,10 +2930,17 @@ p {
 
 .demo-review-conclusion {
   margin: 1rem 0;
-  padding: 1.1rem 1.2rem;
-  border-radius: 14px;
+  padding: 1.2rem 1.3rem;
+  border-radius: 22px;
   background: rgba(45, 106, 79, 0.05);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(45, 106, 79, 0.18);
+}
+
+:root[data-theme="dark"] .demo-review-conclusion {
+  background: rgba(61, 163, 116, 0.07);
+  border-color: rgba(61, 163, 116, 0.22);
 }
 
 .demo-review-conclusion__lead {
@@ -2756,6 +2971,80 @@ p {
   margin: 0.5rem 0 0;
   font-size: 0.76rem;
   color: var(--ink-muted);
+}
+
+.demo-review-next-steps {
+  margin-top: 0.95rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid rgba(45, 106, 79, 0.15);
+}
+
+:root[data-theme="dark"] .demo-review-next-steps {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+.demo-review-next-steps__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.demo-review-next-steps__label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--brand-cyan);
+}
+
+:root[data-theme="dark"] .demo-review-next-steps__label {
+  color: var(--mint);
+}
+
+.demo-review-next-steps__context {
+  font-size: 0.71rem;
+  color: var(--ink-muted);
+}
+
+.demo-review-drivers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.7rem;
+}
+
+.demo-review-drivers__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border-radius: 9999px;
+  font-size: 0.71rem;
+  font-weight: 550;
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid var(--line);
+}
+
+:root[data-theme="dark"] .demo-review-drivers__pill {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.demo-review-next-steps__list {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  font-size: 0.83rem;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.demo-review-next-steps__item {
+  padding-left: 0.15rem;
 }
 
 .demo-review-conclusion__actions {

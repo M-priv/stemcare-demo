@@ -17,6 +17,7 @@ interface DemoReportPanelProps {
   hypotheses: DifferentialHypothesis[];
   isInterviewComplete: boolean;
   isSynthesizingHypotheses?: boolean;
+  hasRedFlag?: boolean;
   blockedReason?: string;
   onReviewSubmitted: (decision: ClinicianReviewDecision) => void;
   existingReview: ClinicianReviewDecision | null;
@@ -32,6 +33,7 @@ interface DemoReportPanelProps {
   reviewOpenSignal?: number;
   onOpenSurvey?: () => void;
   hasSurveySubmitted?: boolean;
+  onViewInChat?: () => void;
 }
 
 export const DemoReportPanel: React.FC<DemoReportPanelProps> = ({
@@ -40,6 +42,7 @@ export const DemoReportPanel: React.FC<DemoReportPanelProps> = ({
   hypotheses,
   isInterviewComplete,
   isSynthesizingHypotheses = false,
+  hasRedFlag = false,
   blockedReason,
   onReviewSubmitted,
   existingReview,
@@ -51,6 +54,7 @@ export const DemoReportPanel: React.FC<DemoReportPanelProps> = ({
   reviewOpenSignal,
   onOpenSurvey,
   hasSurveySubmitted,
+  onViewInChat,
 }) => {
   const [activeTab, setActiveTab] = useState<'briefing' | 'review'>('briefing');
   const [reviewFocus, setReviewFocus] = useState(false);
@@ -174,7 +178,7 @@ export const DemoReportPanel: React.FC<DemoReportPanelProps> = ({
 
         {activeTab === 'review' && (
           <div className={`demo-report-review animate-fade-in ${reviewFocus ? 'demo-report-review--focus' : ''}`}>
-            {!isInterviewComplete && !hasDifferentials ? (
+            {!isInterviewComplete && !hasDifferentials && !isRedFlagBlocked ? (
               <div className="demo-diff-empty-state">
                 <h4 className="font-semibold text-sm text-foreground">
                   Sign-off unlocks after the interview
@@ -192,19 +196,31 @@ export const DemoReportPanel: React.FC<DemoReportPanelProps> = ({
                   </button>
                 )}
               </div>
+            ) : isSynthesizingHypotheses && !hasDifferentials && !isRedFlagBlocked ? (
+              <div className="demo-diff-empty-state" role="status" aria-live="polite">
+                <h4 className="font-semibold text-sm text-foreground">
+                  Synthesizing differential hypotheses
+                </h4>
+                <p className="text-xs text-muted max-w-sm mt-1">
+                  Reviewing structured intake findings before preparing suggested disposition pathways.
+                </p>
+              </div>
             ) : (
               <DemoClinicianReview
                 hypotheses={hypotheses}
                 isInterviewComplete={isInterviewComplete}
+                hasRedFlag={hasRedFlag || isRedFlagBlocked}
                 onReviewSubmitted={onReviewSubmitted}
                 existingReview={existingReview}
                 onResetReview={onResetReview}
                 patientName={report.patientName}
                 reportMarkdown={markdownContent}
+                pastHistoryAndMeds={report.pastHistoryAndMeds}
                 citationSources={citationSources}
                 onCitationClick={onCitationClick}
                 onOpenSurvey={onOpenSurvey}
                 hasSurveySubmitted={hasSurveySubmitted}
+                onViewInChat={onViewInChat}
               />
             )}
           </div>
